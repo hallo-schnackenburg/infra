@@ -1,0 +1,126 @@
+# frozen_string_literal: true
+
+module Infra
+  # What the files of the repositories must say, derived from infra.yaml: one Requirement for each value of a wrangler file, and one Text for each
+  # name a workflow has to contain.
+  #
+  #   table     "" for the top of the file, else the table (`env.production.vars`)
+  #   list      the table is an array of tables (`[[env.production.services]]`)
+  #   where     [key, value]: only the entry with that value (the binding ID)
+  #   optional  the table may be missing (nothing is demanded then)
+  Requirement = Struct.new(:file, :table, :key, :value, :list, :where, :optional, keyword_init: true) do
+    def line = %(#{key} = "#{value}")
+
+    # What the table would look like, for one that is missing.
+    def block
+      pairs = [where, [key, value]].compact.uniq
+      "#{list ? "[[#{table}]]" : "[#{table}]"}\n#{pairs.map { |k, v| %(#{k} = "#{v}") }.join("\n")}"
+    end
+  end
+
+  Text = Struct.new(:file, :must_contain, :line, keyword_init: true)
+
+  class Requirements
+    def initialize(config)
+      @config = config
+      @all = []
+    end
+
+    def all
+      @config.env_names.each do |env|
+        editor_server(env)
+        central_worker(env)
+        id_worker(env)
+        id_pages(env)
+        clients(env)
+      end
+      editor_app
+      client_workflows
+      @all.uniq
+    end
+
+    private
+
+    def req(file, table, key, value, list: false, where: nil, optional: false)
+      return if value.nil?
+
+      @all << Requirement.new(file: file, table: table, key: key, value: value, list: list, where: where, optional: optional)
+    end
+
+    # The `name` in a wrangler.toml is the name without the environment: wrangler appends -<env> to it.
+    def base(app, kind) = @config.apps.fetch(app).fetch(kind.to_s).sub(/-%\{env\}\z/, "")
+
+    # The Worker of the editor itself (editor/server) and the central Worker (editor/worker) both carry the data repository and the bucket.
+    def editor_server(env)
+      file = "editor/server/wrangler.toml"
+      vars = "env.#{env}.vars"
+      req(file, "", "name", base("editor", :worker))
+      req(file, vars, "DATA_REPO", @config.data_repo_slug(env))
+      req(file, vars, "S3_BUCKET", @config.bucket(env))
+      if (url = @config.url("editor", env))
+        req(file, vars, "APP_URL", url)
+        req(file, vars, "ALLOWED_ORIGIN", url)
+      end
+      req(file, vars, "PHOTOS_ORIGINS", @config.url("photos", env))
+    end
+
+    def central_worker(env)
+      file = "editor/worker/wrangler.toml"
+      vars = "env.#{env}.vars"
+      req(file, "", "name", base("worker", :worker))
+      req(file, vars, "DATA_REPO", @config.data_repo_slug(env))
+      req(file, vars, "S3_BUCKET", @config.bucket(env))
+      req(file, vars, "ALLOWED_ORIGIN", @config.url("editor", env)) if @config.url("editor", env)
+      req(file, vars, "ID_ISSUER", @config.url("id", env))
+      req(file, vars, "PHOTOS_ORIGINS", @config.url("photos", env))
+      req(file, vars, "SUGGEST_ORIGINS", %w[calendar news].map { |app| @config.url(app, env) }.join(","))
+      req(file, "env.#{env}.services", "service", @config.name("id", :worker, env), list: true, where: %w[binding ID])
+    end
+
+    def id_worker(env)
+      file = "id/wrangler.toml"
+      req(file, "", "name", base("id", :worker))
+      req(file, "env.#{env}.vars", "ISSUER", @config.url("id", env))
+      req(file, "env.#{env}.vars", "COOKIE_DOMAIN", ".#{@config.domain(env)}")
+      req(file, "env.#{env}.d1_databases", "database_name", @config.name("id", :d1, env), list: true)
+    end
+
+    def id_pages(env)
+      file = "id/pages/wrangler.#{env}.toml"
+      req(file, "", "name", @config.name("id", :pages, env))
+      req(file, "services", "service", @config.name("id", :worker, env), list: true)
+    end
+
+    def clients(env)
+      %w[calendar news photos].each do |app|
+        file = "#{@config.apps.fetch(app)['repo']}/wrangler.#{env}.toml"
+        req(file, "", "name", @config.name(app, :pages, env))
+        %w[env.production.services env.preview.services].each do |table|
+          req(file, table, "service", @config.name("worker", :worker, env), list: true, optional: true)
+        end
+      end
+    end
+
+    def editor_app
+      file = "editor/app/wrangler.production.toml"
+      req(file, "", "name", @config.name("editor", :pages, "production"))
+      req(file, "services", "service", @config.name("editor", :worker, "production"), list: true, where: %w[binding SERVER])
+      req(file, "services", "service", @config.name("worker", :worker, "production"), list: true, where: %w[binding WORKER])
+    end
+
+    # The Pages project is made of the environment in the build, and the sign-in service differs per environment.
+    def client_workflows
+      %w[calendar news photos website].each do |app|
+        file = "#{@config.apps.fetch(app)['repo']}/.github/workflows/build.yml"
+        pattern = @config.apps.fetch(app).fetch("pages").gsub("%{env}", "$env")
+        @all << Text.new(file: file, must_contain: pattern, line: %(project="#{pattern}"))
+        next if app == "website"
+
+        @config.env_names.each do |env|
+          url = @config.url("id", env)
+          @all << Text.new(file: file, must_contain: url, line: "export ID_BASE_URL=#{url}")
+        end
+      end
+    end
+  end
+end

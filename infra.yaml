@@ -1,0 +1,83 @@
+# The one place where the names of the infrastructure are decided: the environments, the apps and what they are called there.
+# `bin/infra check` compares every file that carries one of these names with this file; nothing else in the repositories is the truth about a name.
+# `%{env}` is the name of the environment: dev, production, and the short-lived ones pr-<number> (a pull request) and local-<name> (a developer); those
+# get their own Worker, D1 database and data repository where a pull request changes them, and are taken down again with `bin/infra destroy`. A host is `<host>.<domain of the environment>`.
+
+org: hallo-schnackenburg
+zone: schnackenburg.de   # the DNS zone (at DNSimple): the names of the CNAME records are the hosts without it
+sandbox_org: hallo-schnackenburg-dev   # where the clones of the data repository for pull requests and for developers live (database-pr-<n>, database-local-<name>)
+data_repo_app: editor   # the app whose pull requests get a clone of the data repository (and take it down again)
+data_repo: database-%{env}
+bucket: schnackenburg-database-%{env}
+mail_domain: mail.schnackenburg.de   # the domain the sign-in mails are sent from (Brevo); a name below the zone, never one of the hosts below
+github_app: schnackenburg-editor-%{env}   # the slug of the GitHub App of the editor (github.com/apps/<slug>), installed in the org
+
+# The other GitHub Apps of the organization (slug: github.com/apps/<slug>) and the repositories each must be installed on (names without the org).
+# `bin/infra apply` adds the missing ones to the installation (the apps themselves are made by hand on GitHub).
+github_apps:
+  actions-sync-across-consumers:
+    repos: [database-dev, database-production]
+  build-and-deployment-dispatch:
+    repos: [database-dev, database-production, news, calendar, photos, website]
+
+environments:
+  dev:
+    domain: dev.schnackenburg.de
+  production:
+    domain: schnackenburg.de
+
+# repo     the folder (and repository) of the app, next to this one
+# worker   the Worker (wrangler appends -<env> to the `name` of its wrangler.toml)
+# pages    the Cloudflare Pages project
+# d1       the D1 database
+# required_check  the repository has tests: `main` requires the check `test`
+# generated_secrets  secrets that are plain random values: apply makes and uploads them when missing (the file .secrets/<env> keeps them); one that
+#                  several apps have (SESSION_SECRET, UPLOAD_LINK_SECRET of the two Workers of the editor) gets the same value in all of them
+# worker_dir  where the Worker's wrangler.toml and .secrets/<env> are, from the app's folder
+# secrets  the secrets the Worker needs (names only; the values are in <worker_dir>/.secrets/<env>); `secrets_in` limits one to some environments
+# host     where it is reached (without the domain); `hosts_in` limits it to some environments (the editor of dev is local)
+apps:
+  id:
+    repo: id
+    required_check: test
+    worker: schnackenburg-id-worker-%{env}
+    worker_dir: .
+    secrets: [JWT_PRIVATE_KEY, BREVO_API_KEY]
+    pages: schnackenburg-id-%{env}
+    d1: schnackenburg-id-%{env}
+    host: id
+  editor:
+    repo: editor
+    required_check: test
+    worker: editor-worker-%{env}
+    worker_dir: server
+    secrets: [ANTHROPIC_API_KEY, GITHUB_CLIENT_SECRET, SESSION_SECRET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, UPLOAD_LINK_SECRET]
+    generated_secrets: [SESSION_SECRET, UPLOAD_LINK_SECRET]   # the same value in every app that has them: see `worker`
+    pages: editor-%{env}
+    host: editor
+    hosts_in: [production]
+  worker:   # the central Worker: what every component asks for and is told (pictures API, suggestions, webhook, hub); lives in the repository of the editor
+    repo: editor
+    worker: schnackenburg-worker-%{env}
+    worker_dir: worker
+    secrets: [GITHUB_APP_PRIVATE_KEY, SESSION_SECRET, WEBHOOK_SECRET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, UPLOAD_LINK_SECRET, DEV_LOGIN_PASSWORD]
+    generated_secrets: [SESSION_SECRET, UPLOAD_LINK_SECRET]
+    secrets_in: { DEV_LOGIN_PASSWORD: [dev] }   # only dev has the sign-in of the previews; production must never get the password
+  calendar:
+    repo: calendar
+    required_check: test
+    pages: schnackenburg-calendar-%{env}
+    host: kalender
+  news:
+    repo: news
+    required_check: test
+    pages: schnackenburg-news-%{env}
+    host: news
+  photos:
+    repo: photos
+    required_check: test
+    pages: schnackenburg-photos-%{env}
+    host: fotos
+  website:
+    repo: website
+    pages: schnackenburg-website-%{env}

@@ -1,0 +1,242 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "optparse"
+require_relative "../lib/infra"
+
+Infra::EnvFile.load(File.join(Infra::ROOT, ".env"))
+
+# The token for the organization of the short-lived environments (the data repository clones), where the sign-in of `gh` does not reach it.
+def sandbox_tokens(config)
+  token = ENV["SANDBOX_GITHUB_TOKEN"].to_s
+  token.empty? ? {} : { config.sandbox_org => token }
+end
+
+USAGE = <<~TEXT
+  Usage: bin/infra check|generate [--root DIR]
+         bin/infra apply --env dev|production|pr-<number>|local-<name> [--root DIR] [--dry-run] [--only APP,APP]
+         bin/infra destroy --env pr-<number>|local-<name> [--root DIR] [--dry-run] [--only APP,APP]
+         bin/infra prune [--root DIR] [--dry-run]
+         bin/infra deploy-app
+         bin/infra wrangler --app APP --env pr-<number>|local-<name> [--root DIR]
+
+    check     compares the names in the files of the repositories with infra.yaml and prints every difference
+              with the line it should be; exits with 1 if there is one.
+    generate  writes the names of infra.yaml into the wrangler files (a wrong value is replaced, a missing one added);
+              prints what it cannot write, with the line to write by hand.
+    apply     looks at Cloudflare (Pages projects, custom domains, D1), GitHub (rulesets, the editor's app), DNSimple, the bucket and Brevo,
+              prints what is there, what it makes and what only a person can do, then makes what is missing (`create` and `sync`) and waits
+              for what has to become true outside (`wait`; Ctrl-C stops). Everything it does is safe to repeat: it only adds what is missing and
+              deletes or replaces nothing, so run it as often as you like. Needs the variables of .env.example (read from the environment or
+              from the file .env next to this one) and a signed-in `gh`.
+    destroy   takes a short-lived environment down: its Workers, D1 databases and the clone of the data repository. Refuses dev and production;
+              only names ending in the environment's name are deleted. Needs a signed-in `gh` with the scope delete_repo.
+    prune     takes down every pr-<number> whose pull request is no longer open (local-<name> is never touched).
+    deploy-app  makes the GitHub App the workflows deploy with (schnackenburg-deploy) through GitHub's manifest flow: opens a page, you press
+              "Create GitHub App" once at GitHub; id and private key go to .secrets/ and `apply` sets them as Actions secrets of the repositories.
+              Then install the app in both organizations (the links are shown).
+    wrangler  writes the wrangler file of a short-lived environment for an app (wrangler.<env>.toml next to its wrangler.toml, made of [env.dev])
+              and prints its path; deploy with `wrangler deploy -c <path>`. Apps with a D1 database need `apply --env <env>` first.
+    --dry-run changes nothing and only prints the list.
+    --only    looks at and makes only what belongs to these apps (names of infra.yaml); what belongs to no app is left out
+    --root    the folder that holds the repositories (default: the folder above this one)
+TEXT
+
+root = File.expand_path("..", Infra::ROOT)
+env = nil
+dry_run = false
+only = nil
+app = nil
+parser = OptionParser.new do |o|
+  o.on("--root DIR") { |dir| root = File.expand_path(dir) }
+  o.on("--env ENV") { |name| env = name }
+  o.on("--app APP") { |name| app = name }
+  o.on("--dry-run") { dry_run = true }
+  o.on("--only LIST") { |list| only = list.split(",").map(&:strip) }
+end
+command = parser.parse(ARGV).first
+
+case command
+when "check"
+  config = Infra::Config.load
+  check = Infra::Check.new(config, root).run
+  check.findings.group_by(&:file).each do |file, findings|
+    puts file
+    findings.each do |finding|
+      puts "  should be: #{finding.expected.gsub("\n", "\n             ")}"
+      puts "  found:     #{finding.found}"
+    end
+    puts
+  end
+  puts "#{check.checked} names checked, #{check.findings.size} differ."
+  exit(check.findings.empty? ? 0 : 1)
+when "generate"
+  result = Infra::Generate.new(Infra::Config.load, root).run
+  result.changed.each { |file| puts "written: #{file}" }
+  result.manual.group_by(&:file).each do |file, findings|
+    puts "\nby hand: #{file}"
+    findings.each { |finding| puts "  should be: #{finding.expected.gsub("\n", "\n             ")}\n  found:     #{finding.found}" }
+  end
+  puts "\n#{result.changed.size} files written, #{result.manual.size} things by hand."
+  exit(result.manual.empty? ? 0 : 1)
+when "apply"
+  config = Infra::Config.load
+  unless env && config.valid_env?(env)
+    warn "--env #{config.env_names.join('|')}|pr-<number>|local-<name> is needed"
+    exit 2
+  end
+  unknown = Array(only) - config.app_names
+  unless unknown.empty?
+    warn "unknown app: #{unknown.join(', ')} (known: #{config.app_names.join(', ')})"
+    exit 2
+  end
+  runner = Infra::Runner.new
+  plan = Infra::Plan.new(config, root, env, cloudflare: Infra::Cloudflare.from_env, github: Infra::GitHub.new(runner, tokens: sandbox_tokens(config)),
+                         dnsimple: Infra::DNSimple.from_env(config.zone), brevo: Infra::Brevo.from_env, runner: runner,
+                         progress: ->(message) { warn "  … #{message}" }, only: only)
+  warn "Looking at #{env} …"
+  begin
+    plan.build
+  rescue Infra::Cloudflare::Error, Infra::DNSimple::Error, Infra::S3::Error, Infra::Brevo::Error => e
+    warn "Error: #{e.message}"
+    exit 1
+  end
+  warn ""
+  mark = { ok: "ok    ", create: "CREATE", sync: "WRITE ", wait: "WAIT  ", later: "LATER ", manual: "MANUAL" }
+  plan.items.each { |item| puts "#{mark.fetch(item.status)} #{item.kind.ljust(7)} #{item.title}" }
+  todo = plan.items.select { |item| item.status == :manual }
+  later = plan.items.count { |item| item.status == :later }
+  puts "\n#{plan.items.count { |item| item.status == :ok }} ok, #{plan.pending.size} for apply, #{todo.size} by hand#{", #{later} after the deploy" if later.positive?}."
+  if dry_run
+    if !plan.pending.empty?
+      puts "Run without --dry-run to do the CREATE and WRITE lines and wait for the WAIT lines: bin/infra apply --env #{env}"
+    elsif todo.empty?
+      puts "Everything is in place: nothing to apply, nothing to do by hand."
+    else
+      puts "Nothing to apply; what is left is by hand (see TODO)."
+    end
+  end
+  unless todo.empty?
+    puts "\nTODO\n===="
+    todo.each.with_index(1) do |item, n|
+      puts "\n#{n}. #{item.kind}  #{item.title}"
+      puts item.detail.gsub(/^/, "   ") if item.detail
+      next if item.commands.empty?
+
+      puts "   #{item.dir ? "in #{item.dir}:" : "run:"}"
+      item.commands.each { |command| puts "\n#{command.gsub(/^/, '     ')}" }
+    end
+    puts
+  end
+  if !dry_run && !plan.pending.empty?
+    begin
+      done, failed, error = plan.apply(before: ->(item) { warn "  … #{item.kind} #{item.title}" },
+                                       waiting: lambda { |awaited, every|
+                                         awaited.each { |item, reason| warn "  … waiting for #{item.kind} #{item.title}: #{reason}" }
+                                         warn "  … checking again in #{every} s (Ctrl-C stops; apply can be run again at any time)"
+                                       })
+    rescue Interrupt
+      warn "\nstopped by you; run apply again to go on where things stand"
+      exit 130
+    end
+    done.each { |item| puts "done: #{item.kind} #{item.title}" }
+    unless plan.failures.empty?
+      plan.failures.each { |item, e| warn "failed: #{item.kind} #{item.title}: #{e.message}" }
+      plan.skipped.each { |item| warn "not done (an earlier step of its group or one it waits for failed): #{item.kind} #{item.title}" }
+      exit 1
+    end
+    if failed
+      warn "stopped at #{failed.kind} #{failed.title}: #{error.message}"
+      exit 1
+    end
+  end
+when "deploy-app"
+  config = Infra::Config.load
+  secrets = File.join(Infra::ROOT, ".secrets")
+  if Infra::DeployApp.credentials(secrets).any?
+    warn "The app is made already (#{File.join(secrets, 'deploy-app.pem')}). Delete the app at GitHub and these files first to make it again."
+    exit 1
+  end
+  app = Infra::DeployApp.new(org: config.org, secrets_dir: secrets, opener: ->(url) { system("open", url) })
+  begin
+    made = app.run
+  rescue Infra::DeployApp::Error => e
+    abort e.message
+  end
+  puts "Made #{made['slug']} (id and private key are in #{secrets}). Install it on both organizations (hallo-schnackenburg, hallo-schnackenburg-dev), on all repositories:"
+  app.send(:install_links, made).each { |link| puts "  #{link}" }
+  puts "Then run bin/infra apply --env dev: it sets the secrets of the repositories."
+when "wrangler"
+  config = Infra::Config.load
+  unless app && env && config.apps.key?(app) && config.ephemeral?(env)
+    warn "bin/infra wrangler --app APP --env pr-<number>|local-<name>"
+    exit 2
+  end
+  derive = Infra::Derive.new(config, root)
+  database_id = nil
+  if config.name(app, :d1, env)
+    listed = Infra::Runner.new.run("npx", "wrangler", "d1", "list", "--json", chdir: config.worker_dir(app, root))
+    abort "wrangler d1 list: #{listed.err.strip}" unless listed.ok
+    database_id = JSON.parse(listed.out).find { |db| db["name"] == config.name(app, :d1, env) }&.fetch("uuid", nil)
+  end
+  begin
+    puts derive.write(app, env, database_id: database_id)
+  rescue Infra::Derive::Error => e
+    abort e.message
+  end
+when "destroy", "prune"
+  config = Infra::Config.load
+  runner = Infra::Runner.new
+  cloudflare = Infra::Cloudflare.from_env
+  github = Infra::GitHub.new(runner, tokens: sandbox_tokens(config))
+  unless cloudflare
+    warn "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN are needed (see .env.example)"
+    exit 2
+  end
+  progress = ->(message) { warn "  … #{message}" }
+  targets =
+    if command == "destroy"
+      unless env && config.ephemeral?(env)
+        warn "--env pr-<number>|local-<name> is needed (dev and production are never taken down)"
+        exit 2
+      end
+      unknown = Array(only) - config.app_names
+      unless unknown.empty?
+        warn "unknown app: #{unknown.join(', ')} (known: #{config.app_names.join(', ')})"
+        exit 2
+      end
+      [[env, only]]
+    else
+      begin
+        stale = Infra::Prune.new(config, root, cloudflare: cloudflare, github: github, runner: runner).stale
+      rescue Infra::Cloudflare::Error, Infra::GitHub::Error => e
+        warn "Error: #{e.message}"
+        exit 1
+      end
+      puts "No environment of a closed pull request is left." if stale.empty?
+      stale.group_by(&:first).map { |name, pairs| [name, pairs.map(&:last)] }
+    end
+  failed = false
+  targets.each do |name, apps|
+    begin
+      destroy = Infra::Destroy.new(config, root, name, cloudflare: cloudflare, github: github, runner: runner, only: apps, progress: progress).build
+    rescue Infra::Destroy::Refused, Infra::Cloudflare::Error, Infra::GitHub::Error, RuntimeError => e
+      warn "Error: #{e.message}"
+      exit 1
+    end
+    destroy.items.each { |item| puts "#{dry_run ? "DELETE (not done)" : "DELETE"} #{item.kind.ljust(7)} #{item.title}" }
+    puts "#{name}: nothing is left." if destroy.items.empty?
+    next if dry_run
+
+    begin
+      destroy.run(before: ->(item) { warn "  … deleting #{item.kind} #{item.title}" })
+    rescue Infra::Cloudflare::Error, Infra::GitHub::Error, RuntimeError => e
+      warn "failed: #{e.message}"
+      failed = true
+    end
+  end
+  exit(failed ? 1 : 0)
+else
+  warn USAGE
+  exit 2
+end

@@ -1,0 +1,4 @@
+.tmp/
+.secrets/
+Gemfile.lock.bak
+.env

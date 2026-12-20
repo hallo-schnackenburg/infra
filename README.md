@@ -1,0 +1,71 @@
+# infra
+
+The names of the infrastructure of Schnackenburg (environments, apps, Workers, Pages projects, D1 databases, hosts, buckets) are decided in one
+file, `infra.yaml`. This repository carries the tool that keeps the other repositories, Cloudflare and GitHub in line with it. Ruby, no gems besides
+minitest and rake. The repositories are expected next to this one (`--root DIR` says otherwise).
+
+    bin/infra check                  # compares the wrangler files and workflows with infra.yaml; exit 1 if something differs
+    bin/infra generate               # writes the names into the wrangler files; prints what has to be done by hand, with the line
+    bin/infra apply --env dev --dry-run  # looks at the services and lists what is there and what is missing, changes nothing
+    bin/infra apply --env dev            # makes what is missing and waits for what has to become true; safe to repeat
+    bin/infra apply --env dev --only news,calendar   # only what belongs to these apps
+
+Change a name in `infra.yaml` first, then `bin/infra generate`, then `bin/infra apply --env <env> --dry-run`.
+
+## apply
+
+The things it looks at and makes are in groups (Pages, D1, rulesets, DNS, bucket, GitHub Apps, secrets, mail). The groups run at the same time, at most 6; one that waits for another (DNS after Pages) waits. Inside a group the steps go one after the other. A failure stops only its group and what waits for it; the others go on, and all failures are printed at the end. Secrets named in `generated_secrets` of an app (plain random values) are made, written to `.secrets/<env>` and uploaded when missing.
+
+`apply` prints one line per thing: `ok` (it is there), `CREATE` (apply makes it), `WRITE` (apply writes a file), `MANUAL` (only a person can do it,
+with the exact values).
+
+| What | How | Needs |
+| --- | --- | --- |
+| Pages projects (`pages` of an app, production branch `main`) | Cloudflare API | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` with the permission Pages Write |
+| Custom domains of the Pages projects (the `host` of an app) | Cloudflare API | the same |
+| D1 databases (`d1` of an app); the `database_id` is written into `wrangler.toml` | `npx wrangler d1 list/create` in the folder of the app | the same variables (wrangler reads them) |
+| The Actions secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` of every repository that deploys (once, not per environment; set from the same variables, a name that is there counts as done). The token needs Pages: Edit, Workers Scripts: Edit and D1: Edit | `gh secret list` and `gh secret set` (value through stdin) | `gh` with the right to set secrets in the repositories |
+| CNAME records of the hosts, at DNSimple (the zone stays there); an existing record with another target is only listed | DNSimple API | `DNSIMPLE_ACCOUNT_ID`, `DNSIMPLE_API_TOKEN` |
+| A Worker that does not exist yet (dev, production): deployed once with `npm run deploy:<env>` in its folder, so that its secrets have a place (from then on the pushes to `main` deploy it) | `npm run deploy:<env>` | `CLOUDFLARE_*`, installed packages (`npm ci`) |
+| The secrets of the Workers (`secrets` in `infra.yaml`): which names the Worker lacks; those with a value in `<worker_dir>/.secrets/<env>` are uploaded (never overwritten, values only through stdin) | `wrangler secret list` and `wrangler secret bulk` | a deployed Worker, the file `.secrets/<env>` |
+| The mail domain (`mail_domain`) at Brevo and the DNS records Brevo names for it, then its authentication | Brevo API and DNSimple API (once, with the first environment) | `BREVO_INFRA_API_KEY` (resource Account: read/write), the DNSimple variables |
+| The bucket and its CORS rules (the addresses from `wrangler.toml` of the editor Worker) | S3 API of Hetzner, signed in `lib/infra/s3.rb` (safe to repeat) | S3 keys in `editor/worker/.secrets/<env>` |
+| Rulesets: `main` requires the check `test` (apps with `required_check`), admins may bypass | `gh api` | `gh` signed in as an admin; the repository is public or the plan allows rulesets |
+| The other GitHub Apps (`github_apps` in `infra.yaml`: the slug and the repositories each must be installed on): the missing repositories are added to the installation (once, with the first environment). GitHub lets only a GitHub App user token list the repositories of an installation, so when `gh` cannot, `apply` adds all of them (the same call again changes nothing) and `--dry-run` always shows them as CREATE. If `gh` may not add, `apply` names the settings page where it is done by hand. The apps themselves are made by hand | `gh api` | `gh` signed in as an owner of the organization and admin of the repositories |
+
+Apps with `hosts_in` exist only in those environments (the editor of dev is local: no Pages project, no host). Rulesets belong to the repositories,
+so they are looked at in the first environment only.
+
+The tokens and account ids are read from the environment or from a file `.env` in this folder (not in git; `.env.example` has the names).
+
+Not done by the tool, listed by `apply` with the values: the S3 credentials at Hetzner (they are made only in the console), the API tokens, the
+GitHub App of the editor (it needs a click in the browser; `apply` reads from the installations of the organization whether it is installed with the needed permissions and events, and lists what is lacking with the callback and webhook URLs; those two cannot be read), the values of the Worker secrets (`apply` lists the lines to write into `.secrets/<env>`)
+(`editor/worker/.secrets/upload-secrets.sh`), and deploying the Workers and Pages sites themselves.
+
+`apply` stops at the first failure and says what was done up to then. Running it again is safe: what exists is `ok`.
+
+## Tests
+
+    bundle exec rake test
+
+The Cloudflare and GitHub parts are tested against fakes (`test/plan_test.rb`, `test/cloudflare_test.rb`); they have never run against the real
+services. The first run against the real accounts is the real test, which is why `--dry-run` changes nothing.
+
+## Waiting
+
+An item can have a `ready` check: it returns nothing when the thing outside is in place, and otherwise a sentence on what is awaited (it may also nudge the
+service, as the authentication at Brevo does). `--dry-run` shows such an item as `WAIT` (or `CREATE`, when `apply` has something to make first). After the actions,
+`apply` checks all of them together every 15 seconds, says for each what it still awaits, and does not stop by itself: Ctrl-C stops it, and running it again
+at any time continues where things stand.
+
+
+## Short-lived environments
+
+Besides `dev` and `production` there are `pr-<number>` (a pull request) and `local-<name>` (a developer). They have no domains, DNS, rulesets or
+global items: `apply --env pr-12 [--only id]` makes only what belongs to them, a D1 database (`schnackenburg-id-pr-12`), the secrets of their Workers
+(copied from the files of `dev`, random ones fresh) and a clone of the data repository of dev in `sandbox_org` (`database-pr-12`). The Workers
+themselves are made by the deploy of the pull request.
+
+`destroy --env pr-12 [--dry-run] [--only APP]` deletes Workers, D1 databases and the clone of that environment; it refuses `dev` and `production`,
+and deletes only names that end in `-pr-12`. Deleting the clone needs the scope `delete_repo` for `gh` (`gh auth refresh -s delete_repo`).
+`prune [--dry-run]` finds the `pr-<number>` environments whose pull request is no longer open and takes them down; `local-<name>` is never touched.

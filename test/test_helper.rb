@@ -1,0 +1,76 @@
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "tmpdir"
+require "fileutils"
+require_relative "../lib/infra"
+
+# A folder of repositories whose files carry exactly the names of infra.yaml (the real one), made for each test; a test changes one file.
+module Fixture
+  module_function
+
+  def build(config, root)
+    write(root, "editor/server/wrangler.toml", editor_server(config))
+    write(root, "editor/worker/wrangler.toml", editor_worker(config))
+    write(root, "editor/app/wrangler.production.toml", editor_pages(config, "production"))
+    write(root, "id/wrangler.toml", id_worker(config))
+    config.env_names.each do |env|
+      write(root, "id/pages/wrangler.#{env}.toml", pages_toml(config.name("id", :pages, env), config.name("id", :worker, env)))
+      %w[calendar news photos].each do |app|
+        write(root, "#{app}/wrangler.#{env}.toml", client_toml(config.name(app, :pages, env), config.name("worker", :worker, env)))
+      end
+    end
+    %w[calendar news photos website].each do |app|
+      ids = config.env_names.map { |env| "export ID_BASE_URL=#{config.url('id', env)}" }.join("\n")
+      write(root, "#{app}/.github/workflows/build.yml", %(project="#{config.apps.fetch(app)['pages'].gsub('%{env}', '$env')}"\n#{ids}\n))
+    end
+  end
+
+  def write(root, file, text)
+    path = File.join(root, file)
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, text)
+  end
+
+  def pages_toml(name, worker) = %(name = "#{name}"\n\n[[services]]\nbinding = "WORKER"\nservice = "#{worker}"\n)
+
+  def editor_pages(config, env)
+    %(name = "#{config.name('editor', :pages, env)}"\n\n[[services]]\nbinding = "SERVER"\nservice = "#{config.name('editor', :worker, env)}"\n\n[[services]]\nbinding = "WORKER"\nservice = "#{config.name('worker', :worker, env)}"\n)
+  end
+
+  def client_toml(name, worker)
+    %(name = "#{name}"\n\n[[env.production.services]]\nbinding = "API"\nservice = "#{worker}"\n\n[[env.preview.services]]\nbinding = "API"\nservice = "#{worker}"\n)
+  end
+
+  def editor_server(config)
+    text = +%(name = "editor-worker"\n\n[vars]\nALLOWED_ORIGIN = "http://localhost:5174"\n)
+    config.env_names.each do |env|
+      text << %(\n[env.#{env}]\nworkers_dev = false\n\n[env.#{env}.vars]\n)
+      text << %(DATA_REPO = "#{config.data_repo_slug(env)}"\nS3_BUCKET = "#{config.bucket(env)}"\nS3_ENDPOINT = "https://nbg1.your-objectstorage.com"\n)
+      text << %(APP_URL = "#{config.url('editor', env)}"\nALLOWED_ORIGIN = "#{config.url('editor', env)}"\n) if config.url("editor", env)
+      text << %(PHOTOS_ORIGINS = "#{config.url('photos', env)}"\n)
+    end
+    text
+  end
+
+  def editor_worker(config)
+    text = +%(name = "schnackenburg-worker"\n\n[vars]\nALLOWED_ORIGIN = "http://localhost:5174"\n)
+    config.env_names.each do |env|
+      text << %(\n[env.#{env}]\nworkers_dev = false\n\n[[env.#{env}.services]]\nbinding = "ID"\nservice = "#{config.name('id', :worker, env)}"\n\n[env.#{env}.vars]\n)
+      text << %(DATA_REPO = "#{config.data_repo_slug(env)}"\nS3_BUCKET = "#{config.bucket(env)}" # the bucket\nS3_ENDPOINT = "https://nbg1.your-objectstorage.com"\n)
+      text << %(ALLOWED_ORIGIN = "#{config.url('editor', env)}"\n) if config.url("editor", env)
+      text << %(ID_ISSUER = "#{config.url('id', env)}"\nPHOTOS_ORIGINS = "#{config.url('photos', env)}"\n)
+      text << %(SUGGEST_ORIGINS = "#{config.url('calendar', env)},#{config.url('news', env)}"\n)
+    end
+    text
+  end
+
+  def id_worker(config)
+    text = +%(name = "schnackenburg-id-worker"\n)
+    config.env_names.each do |env|
+      text << %(\n[env.#{env}]\n\n[[env.#{env}.d1_databases]]\nbinding = "DB"\ndatabase_name = "#{config.name('id', :d1, env)}"\n\n)
+      text << %([env.#{env}.vars]\nISSUER = "#{config.url('id', env)}"\nCOOKIE_DOMAIN = ".#{config.domain(env)}"\n)
+    end
+    text
+  end
+end
