@@ -75,6 +75,8 @@ class UsageTest < Minitest::Test
 
   def setup
     @config = Infra::Config.load
+    # Only news counts in these tests, whatever infra.yaml says.
+    @config.analytics_apps.each { |app| @config.apps[app]["analytics"] = nil }
     @config.apps["news"]["analytics"] = "0123456789abcdef0123456789abcdef"
     files = { "files/aa/1/original.jpg" => "12345", "files/aa/1/preview-400.jpg" => "12", "files/bb/2/original.png" => "1" }
     source = BackupTest::FakeStore.new("schnackenburg-database-dev", files.transform_values { |body| { body: body, headers: {} } })

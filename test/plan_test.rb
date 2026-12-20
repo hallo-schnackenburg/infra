@@ -877,6 +877,7 @@ class PlanTest < Minitest::Test
   end
   def test_the_token_of_infra_yaml_becomes_the_variable_of_the_production_sites
     config = Infra::Config.load
+    config.analytics_apps.each { |app| config.apps[app]["analytics"] = nil }
     config.apps["news"]["analytics"] = "0123456789abcdef0123456789abcdef"
     config.apps["calendar"]["analytics"] = "fedcba9876543210fedcba9876543210"
     config.apps["photos"]["analytics"] = "<paste the token>" # not a token: as if none were there

@@ -81,22 +81,22 @@ apps:
     repo: calendar
     required_check: test
     pages: schnackenburg-calendar-%{env}
-    analytics:
+    analytics: 0bfbc2534abf487fb9313fd5d11396b7
     host: kalender
   news:
     repo: news
     required_check: test
     pages: schnackenburg-news-%{env}
-    analytics:
+    analytics: f8ae0544687a4c01a06220e653a97f51
     host: news
   photos:
     repo: photos
     required_check: test
     pages: schnackenburg-photos-%{env}
-    analytics:
+    analytics: 12b4ff33e5b6420cbada343b4814a4cb
     host: fotos
   website:
     repo: website
     pages: schnackenburg-website-%{env}
     host: neu   # until the site replaces the WordPress site at schnackenburg.de; not for search engines until then
-    analytics:
+    analytics: cc32479c0f474bb2bad57df778906802   # the site at Cloudflare is called schnackenburg.de
