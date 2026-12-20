@@ -697,8 +697,11 @@ class PlanTest < Minitest::Test
     assert_includes item.ready.call, "still pending"
     broken = FakeHttp.new(domains, host => { "status" => "error", "validation_data" => { "error_message" => "CNAME record not set" } })
     item = plan("dev", http: broken).items.find { |i| i.kind == "domain" && i.title.start_with?(host) }
-    assert_equal :manual, item.status
+    assert_equal :sync, item.status
     assert_includes item.detail, "error: CNAME record not set"
+    item.action.call
+    assert_equal "PATCH", broken.calls.last[0]
+    assert_match %r{/domains/#{Regexp.escape(host)}\z}, broken.calls.last[1]
     active = FakeHttp.new(domains, host => { "status" => "active" })
     assert_equal :ok, plan("dev", http: active).items.find { |i| i.kind == "domain" && i.title.start_with?(host) }.status
   end

@@ -273,7 +273,11 @@ module Infra
       return add("domain", :ok, title) if state[:status].nil? || state[:status] == "active"
 
       detail = "Cloudflare says #{state[:status]}#{": #{state[:message]}" if state[:message]}"
-      return add("domain", :manual, title, "#{detail}; look at Workers & Pages → #{project} → Custom domains") unless PENDING_DOMAIN.include?(state[:status])
+      unless PENDING_DOMAIN.include?(state[:status])
+        return add("domain", :sync, title, "#{detail}; validate again (a try before the DNS record existed stays in error)") do
+          @cloudflare.retry_pages_domain(project, host)
+        end
+      end
 
       add("domain", :wait, title, "#{detail}: no certificate yet, the address does not answer over TLS until it is active", ready: lambda {
         now = @cloudflare.pages_domain_states(project)[host]

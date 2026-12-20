@@ -58,6 +58,9 @@ module Infra
 
     def add_pages_domain(project, domain) = request("POST", "/pages/projects/#{project}/domains", { name: domain })
 
+    # Asks Cloudflare to validate a custom domain again (a first try that ran before the DNS record existed leaves the status `error`).
+    def retry_pages_domain(project, domain) = request("PATCH", "/pages/projects/#{project}/domains/#{domain}")
+
     # Taking a custom domain off a project (a domain can belong to one project of the account only).
     def remove_pages_domain(project, domain) = request("DELETE", "/pages/projects/#{project}/domains/#{domain}")
 
