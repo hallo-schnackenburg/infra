@@ -73,6 +73,11 @@ class PlanTest < Minitest::Test
       in ["gh", "api", %r{\Auser/installations/\d+/repositories\z}, "--paginate", "--jq", _]
         Result.new(out: (@app_repos || []).join("\n"), err: @app_repos ? "" : "gh: needs a GitHub App user token (HTTP 403)", ok: !@app_repos.nil?)
       in ["gh", "api", %r{\Arepos/[^/]+/[^/]+\z}, "--jq", ".id"] then Result.new(out: "42\n", err: "", ok: true)
+      in ["gh", "secret", "list", "-R", repo, "--env", env, "--json", "name", "--jq", _] then Result.new(out: @repo_secrets.fetch("#{repo}@#{env}", []).join("\n"), err: "", ok: true)
+      in ["gh", "secret", "set", name, "-R", repo, "--env", env]
+        @stdins << stdin
+        @secret_sets << ["#{repo}@#{env}", name]
+        Result.new(out: "", err: "", ok: true)
       in ["gh", "secret", "list", "-R", repo, "--json", "name", "--jq", _] then Result.new(out: @repo_secrets.fetch(repo, []).join("\n"), err: "", ok: true)
       in ["gh", "secret", "set", name, "-R", repo]
         @stdins << stdin
@@ -114,10 +119,10 @@ class PlanTest < Minitest::Test
     [domains, { "schnackenburg-id-#{env}" => UUID }]
   end
 
-  def plan(env, http: FakeHttp.new, runner: FakeRunner.new, cloudflare: true, dns: nil, s3: nil, brevo: nil, dns_visible: ->(*) { true }, github_app: ->(*) { raise "no app asked" })
+  def plan(env, http: FakeHttp.new, runner: FakeRunner.new, cloudflare: true, dns: nil, s3: nil, brevo: nil, dns_visible: ->(*) { true }, github_app: ->(*) { raise "no app asked" }, credentials: {})
     client = Infra::Cloudflare.new(account_id: "acc", token: "t", http: http) if cloudflare
     dnsimple = Infra::DNSimple.new(account_id: "1", token: "t", zone: "schnackenburg.de", http: dns) if dns
-    Infra::Plan.new(@config, @root, env, cloudflare: client, github: Infra::GitHub.new(runner), dnsimple: dnsimple, brevo: brevo, s3: s3 || ->(settings) { FakeS3.new(settings) }, credentials: { "CLOUDFLARE_API_TOKEN" => "tok", "CLOUDFLARE_ACCOUNT_ID" => "acc", "DEPLOY_APP_ID" => "7", "DEPLOY_APP_PRIVATE_KEY" => "pem" }, runner: runner, dns_visible: dns_visible, sleeper: ->(_) {}, wait_every: 1, github_app: github_app, steps: Infra::Steps.new(@shown = StringIO.new, tty: false)).build
+    Infra::Plan.new(@config, @root, env, cloudflare: client, github: Infra::GitHub.new(runner), dnsimple: dnsimple, brevo: brevo, s3: s3 || ->(settings) { FakeS3.new(settings) }, credentials: { "CLOUDFLARE_API_TOKEN" => "tok", "CLOUDFLARE_ACCOUNT_ID" => "acc", "DEPLOY_APP_ID" => "7", "DEPLOY_APP_PRIVATE_KEY" => "pem" }.merge(credentials), runner: runner, dns_visible: dns_visible, sleeper: ->(_) {}, wait_every: 1, github_app: github_app, steps: Infra::Steps.new(@shown = StringIO.new, tty: false)).build
   end
 
   def statuses(plan, kind) = plan.items.select { |i| i.kind == kind }.to_h { |i| [i.title, i.status] }
@@ -394,6 +399,31 @@ class PlanTest < Minitest::Test
     _, failed, error = plan.apply
     assert_equal "boom", failed.title
     assert_equal "broken", error.message
+  end
+
+  def test_the_backup_needs_the_scaleway_keys_first
+    plan = plan("dev")
+    assert_equal({ "schnackenburg-backup-dev" => :manual }, statuses(plan, "backup"))
+  end
+
+  def test_the_backup_gets_its_bucket_and_the_secrets_of_infra
+    Fixture.write(@root, "editor/server/.secrets/dev", "S3_ACCESS_KEY_ID=hk\nS3_SECRET_ACCESS_KEY=hs\n")
+    runner = FakeRunner.new(repo_secrets: { "hallo-schnackenburg/infra" => %w[CLOUDFLARE_API_TOKEN] })
+    stores = []
+    s3 = ->(settings) { FakeS3.new(settings).tap { |store| stores << store } }
+    plan = plan("dev", runner: runner, s3: s3, credentials: { "SCW_ACCESS_KEY" => "sk", "SCW_SECRET_KEY" => "ss" })
+    backup = statuses(plan, "backup")
+    assert_equal :create, backup.fetch("schnackenburg-backup-dev")
+    assert_equal :ok, backup.fetch("hallo-schnackenburg/infra: CLOUDFLARE_API_TOKEN")
+    assert_equal :create, backup.fetch("hallo-schnackenburg/infra (dev): S3_SECRET_ACCESS_KEY")
+    scaleway = stores.find { |store| store.settings[:bucket] == "schnackenburg-backup-dev" }
+    assert_equal({ endpoint: "https://s3.fr-par.scw.cloud", region: "fr-par", bucket: "schnackenburg-backup-dev", access_key_id: "sk", secret_access_key: "ss" }, scaleway.settings)
+    plan.items.select { |item| item.kind == "backup" && item.status == :create }.each { |item| item.action.call }
+    assert_equal [[:create_bucket]], scaleway.calls
+    sets = runner.secret_sets.select { |repo, _| repo.include?("infra") }
+    assert_equal [["hallo-schnackenburg/infra", "SCW_ACCESS_KEY"], ["hallo-schnackenburg/infra", "SCW_SECRET_KEY"], ["hallo-schnackenburg/infra", "CLOUDFLARE_ACCOUNT_ID"],
+                  ["hallo-schnackenburg/infra@dev", "S3_ACCESS_KEY_ID"], ["hallo-schnackenburg/infra@dev", "S3_SECRET_ACCESS_KEY"]], sets
+    assert_includes runner.calls, ["gh", "api", "-X", "PUT", "repos/hallo-schnackenburg/infra/environments/dev"]
   end
 
   def test_the_mail_domain_comes_last

@@ -32,17 +32,28 @@ module Infra
     end
 
     # The names of the Actions secrets of a repository (GitHub never gives the values).
-    def secret_names(repo)
-      result = @runner.run("gh", "secret", "list", "-R", repo, "--json", "name", "--jq", ".[].name")
-      raise Error, "gh secret list -R #{repo}: #{result.err.strip}" unless result.ok
+    # The names of the Actions secrets of a repository, or of one of its environments (`env`).
+    def secret_names(repo, env: nil)
+      scope = env ? ["--env", env] : []
+      result = @runner.run("gh", "secret", "list", "-R", repo, *scope, "--json", "name", "--jq", ".[].name")
+      raise Error, "gh secret list -R #{repo} #{scope.join(' ')}: #{result.err.strip}".squeeze(" ") unless result.ok
 
       result.out.split("\n").map(&:strip).reject(&:empty?)
     end
 
-    # Sets an Actions secret; the value goes in through stdin, never on the command line.
-    def set_secret(repo, name, value)
-      result = @runner.run("gh", "secret", "set", name, "-R", repo, stdin: value)
-      raise Error, "gh secret set #{name} -R #{repo}: #{result.err.strip}" unless result.ok
+    # Sets an Actions secret (of the environment `env`); the value goes in through stdin, never on the command line.
+    def set_secret(repo, name, value, env: nil)
+      scope = env ? ["--env", env] : []
+      result = @runner.run("gh", "secret", "set", name, "-R", repo, *scope, stdin: value)
+      raise Error, "gh secret set #{name} -R #{repo} #{scope.join(' ')}: #{result.err.strip}".squeeze(" ") unless result.ok
+    end
+
+    # Whether a repository has the deployment environment `env` (where environment secrets live), and making it (safe to repeat).
+    def environment?(repo, env) = @runner.run("gh", "api", "repos/#{repo}/environments/#{env}", "--jq", ".name").ok
+
+    def create_environment(repo, env)
+      result = @runner.run("gh", "api", "-X", "PUT", "repos/#{repo}/environments/#{env}")
+      raise Error, "gh api -X PUT repos/#{repo}/environments/#{env}: #{result.err.strip}" unless result.ok
     end
 
     # The names of the repositories an installation reaches, or nil when `gh` cannot tell (GitHub lets only a GitHub App user token list them).

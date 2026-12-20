@@ -71,6 +71,16 @@ module Infra
 
     def bucket(env) = format(@data.fetch("bucket"), env: base_env(env))
 
+    def bucket_endpoint = @data.fetch("bucket_endpoint")
+
+    # The backup at Scaleway: bucket (with %{env}), endpoint, region, keep_days, keep_months.
+    def backup = @data.fetch("backup")
+
+    def backup_bucket(env) = format(backup.fetch("bucket"), env: env)
+
+    # The repository of infra itself, where the backup runs.
+    def infra_repo = "#{org}/infra"
+
     def mail_domain = @data.fetch("mail_domain")
 
     def github_app(env) = format(@data.fetch("github_app"), env: env)

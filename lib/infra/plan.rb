@@ -26,16 +26,17 @@ module Infra
       [:github_app, %i[github_app github_app_webhook], []],
       [:github_apps, %i[github_apps], []],
       [:secrets, %i[secrets], %i[pages d1]],
+      [:backup, %i[backup], []],
       [:mail, %i[mail_domain], []],
       [:data_repo, %i[data_repo_clone], []]
     ].freeze
     # What the line of a group is called while apply looks at it.
     LABELS = { pages: "Pages", d1: "D1", rulesets: "Rulesets", repo_secrets: "Actions secrets", dns: "DNS", bucket: "Bucket", github_app: "GitHub App",
-               github_apps: "Other GitHub Apps", secrets: "Worker secrets", mail: "Mail", data_repo: "Data repository" }.freeze
+               github_apps: "Other GitHub Apps", secrets: "Worker secrets", mail: "Mail", data_repo: "Data repository", backup: "Backup" }.freeze
     # What a short-lived environment (pr-<n>, local-<name>) has of its own; the rest of the list belongs to dev and production.
     EPHEMERAL_GROUPS = %i[d1 secrets data_repo].freeze
     # What belongs to no app: left out when only some apps are asked for.
-    GLOBAL_GROUPS = %i[bucket github_app github_apps mail].freeze
+    GLOBAL_GROUPS = %i[bucket github_app github_apps mail backup].freeze
     UUID = /\h{8}-\h{4}-\h{4}-\h{4}-\h{12}/
 
     attr_reader :items, :failures, :skipped
@@ -788,6 +789,71 @@ module Infra
         end
         code, = s3.put_cors(origins)
         raise "the CORS rules of #{name} were refused (status #{code})" unless (200..299).cover?(code)
+      end
+    end
+
+    # What the nightly backup (.github/workflows/backup.yml of infra) needs: its bucket at Scaleway, the secrets of the repository (Scaleway, Cloudflare)
+    # and of its environment `<env>` (the S3 keys of the photo bucket, from editor/server/.secrets/<env>).
+    BACKUP_SECRETS = %w[SCW_ACCESS_KEY SCW_SECRET_KEY CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID].freeze
+    BACKUP_ENV_SECRETS = %w[S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY].freeze
+
+    def backup
+      name = @config.backup_bucket(@env)
+      keys = @credentials.slice("SCW_ACCESS_KEY", "SCW_SECRET_KEY").reject { |_, value| value.to_s.empty? }
+      unless keys.size == 2
+        return add("backup", :manual, name, "at Scaleway (console.scaleway.com): an account and an API key without expiry for Object Storage of its default " \
+                                              "project; put SCW_ACCESS_KEY and SCW_SECRET_KEY into infra/.env, then run apply again")
+      end
+
+      settings = @config.backup
+      s3 = @s3.call(endpoint: settings.fetch("endpoint"), region: settings.fetch("region"), bucket: name, access_key_id: keys["SCW_ACCESS_KEY"],
+                    secret_access_key: keys["SCW_SECRET_KEY"])
+      say "Looking at the bucket #{name} at Scaleway …"
+      case (status = s3.bucket_status)
+      when 200 then add("backup", :ok, name, "the bucket at Scaleway exists")
+      when 404
+        add("backup", :create, name, "makes the bucket at Scaleway (#{settings.fetch('region')})", commands: ["bin/infra apply --env #{@env}"]) do
+          code = s3.create_bucket
+          raise "bucket #{name} could not be made at Scaleway (status #{code})" unless (200..299).cover?(code)
+        end
+      else
+        return add("backup", :manual, name, "status #{status}: these Scaleway keys cannot reach the bucket (another project, or the name belongs to someone else)")
+      end
+      backup_secrets
+    end
+
+    def backup_secrets
+      return add("backup", :manual, "GitHub Actions secrets of the backup", "gh is not usable") unless @github
+
+      repo = @config.infra_repo
+      if @env == @config.env_names.first
+        say("GitHub: secrets of #{repo}")
+        present = @github.secret_names(repo)
+        BACKUP_SECRETS.each do |name|
+          title = "#{repo}: #{name}"
+          next add("backup", :ok, title) if present.include?(name)
+
+          value = @credentials[name].to_s
+          next add("backup", :manual, title, "#{name} is not set in infra/.env: not copied") if value.empty?
+
+          add("backup", :create, title, "value of #{name} from infra/.env", commands: ["gh secret set #{name} -R #{repo}"]) { @github.set_secret(repo, name, value) }
+        end
+      end
+
+      file = File.join(@config.worker_dir("editor", @root), ".secrets", @env)
+      values = File.exist?(file) ? File.read(file).scan(/^(S3_ACCESS_KEY_ID|S3_SECRET_ACCESS_KEY)=(\S+)/).to_h : {}
+      say("GitHub: secrets of the environment #{@env} of #{repo}")
+      there = @github.environment?(repo, @env)
+      present = there ? @github.secret_names(repo, env: @env) : []
+      BACKUP_ENV_SECRETS.each do |name|
+        title = "#{repo} (#{@env}): #{name}"
+        next add("backup", :ok, title) if present.include?(name)
+        next add("backup", :manual, title, "#{name} is not in editor/server/.secrets/#{@env}: not copied") unless values[name]
+
+        add("backup", :create, title, "value of #{name} from editor/server/.secrets/#{@env}", commands: ["gh secret set #{name} -R #{repo} --env #{@env}"]) do
+          @github.create_environment(repo, @env)
+          @github.set_secret(repo, name, values[name], env: @env)
+        end
       end
     end
 

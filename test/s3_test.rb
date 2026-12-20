@@ -81,5 +81,50 @@ class S3Test < Minitest::Test
   def test_a_refusal_by_a_proxy_becomes_one_error_too
     http = ->(*) { raise Net::HTTPServerException.new("403 refused", nil) }
     assert_raises(Infra::S3::Error) { s3(http).bucket_status }
+  end  # Answers listing pages in turn and records the URLs.
+  class Pages
+    attr_reader :urls
+
+    def initialize(*bodies) = (@bodies = bodies; @urls = [])
+
+    def call(_method, url, _headers, _body)
+      @urls << url
+      [200, @bodies.shift, {}]
+    end
+  end
+
+  def test_a_listing_follows_the_continuation_token
+    first = "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>t/1=</NextContinuationToken>" \
+            "<Contents><Key>files/a&amp;b</Key><Size>3</Size><LastModified>2026-12-01T00:00:00Z</LastModified><StorageClass>GLACIER</StorageClass></Contents></ListBucketResult>"
+    second = "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>files/c</Key><Size>5</Size><LastModified>x</LastModified></Contents></ListBucketResult>"
+    http = Pages.new(first, second)
+    files = s3(http).list("files/")
+    assert_equal [["files/a&b", 3, "GLACIER"], ["files/c", 5, "STANDARD"]], files.map { |f| [f[:key], f[:size], f[:storage_class]] }
+    assert_includes http.urls[1], "continuation-token=t%2F1%3D"
+    assert_includes http.urls[0], "prefix=files%2F"
+  end
+
+  def test_a_file_is_written_with_its_headers_signed_and_read_back
+    http = FakeHttp.new(200)
+    s3(http).put("files/a b/original.jpg", "jpeg", "Content-Type" => "image/jpeg", "x-amz-storage-class" => "GLACIER")
+    method, url, headers, body = http.calls.first
+    assert_equal ["PUT", "jpeg"], [method, body]
+    assert url.start_with?("https://b-test.nbg1.your-objectstorage.com/files/a%20b/original.jpg?")
+    assert_includes url, "X-Amz-SignedHeaders=content-type%3Bhost%3Bx-amz-storage-class"
+    assert_equal({ "content-type" => "image/jpeg", "x-amz-storage-class" => "GLACIER" }, headers)
+    assert_nil s3(FakeHttp.new(404)).get("files/none")
+    assert_raises(Infra::S3::Error) { s3(FakeHttp.new(403)).get("files/cold") }
+    assert_raises(Infra::S3::Error) { s3(FakeHttp.new(500)).put("files/x", "x") }
+  end
+
+  def test_a_cold_file_is_asked_back
+    http = FakeHttp.new(202, 409)
+    assert_equal 202, s3(http).restore("files/x", 3)
+    assert_equal 409, s3(http).restore("files/x", 3)
+    method, url, _, body = http.calls.first
+    assert_equal ["POST", "<RestoreRequest><Days>3</Days></RestoreRequest>"], [method, body]
+    assert_includes url, "/files/x?"
+    assert_includes url, "&restore="
+    assert_raises(Infra::S3::Error) { s3(FakeHttp.new(403)).restore("files/x", 3) }
   end
 end

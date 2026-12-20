@@ -9,7 +9,16 @@ sandbox_org: hallo-schnackenburg-dev   # where the clones of the data repository
 data_repo_app: editor   # the app whose pull requests get a clone of the data repository (and take it down again)
 data_repo: database-%{env}
 bucket: schnackenburg-database-%{env}
+bucket_endpoint: https://nbg1.your-objectstorage.com   # where the buckets are (Hetzner Object Storage, Nuremberg); S3_ENDPOINT of the editor's Workers
 mail_domain: mail.schnackenburg.de   # the domain the sign-in mails are sent from (Brevo); a name below the zone, never one of the hosts below
+# The nightly backup of dev and production (bin/infra backup, run by .github/workflows/backup.yml of this repository) at Scaleway (Paris), a provider
+# of its own: the files of the bucket (storage class GLACIER), the D1 database of `id` and the data repository, one bucket per environment.
+backup:
+  bucket: schnackenburg-backup-%{env}
+  endpoint: https://s3.fr-par.scw.cloud
+  region: fr-par
+  keep_days: 7      # a file removed from the photo bucket stays this long in the backup; so do the daily copies of the accounts and the data
+  keep_months: 12   # the copy of the first day of a month stays this long
 github_app: schnackenburg-editor-%{env}   # the slug of the GitHub App of the editor (github.com/apps/<slug>), installed in the org
 
 # The other GitHub Apps of the organization (slug: github.com/apps/<slug>) and the repositories each must be installed on (names without the org).

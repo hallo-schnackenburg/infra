@@ -69,6 +69,37 @@ module Infra
 
     def delete_worker(name) = request("DELETE", "/workers/scripts/#{name}?force=true")
 
+    # The id of a D1 database, or nil.
+    def d1_id(name) = request("GET", "/d1/database?name=#{URI.encode_www_form_component(name)}").find { |db| db["name"] == name }&.fetch("uuid")
+
+    # The tables of a D1 database that are its own (not those of Cloudflare).
+    def d1_tables(id)
+      answer = request("POST", "/d1/database/#{id}/query", { sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'sqlite_%'" })
+      Array(answer).flat_map { |part| Array(part["results"]) }.map { |row| row["name"] }
+    end
+
+    # The whole D1 database as SQL (schema and rows): Cloudflare makes the dump while it is asked again and again with the bookmark of the first
+    # answer, then names an address to fetch it from (valid for an hour). Gives up after `tries` answers.
+    def export_d1(id, sleeper: ->(seconds) { sleep(seconds) }, tries: 60)
+      path = "/d1/database/#{id}/export"
+      answer = request("POST", path, { output_format: "polling" })
+      bookmark = answer["at_bookmark"]
+      tries.times do
+        raise Error, "export of D1 #{id} failed: #{answer['error']}" if answer["status"] == "error"
+
+        url = answer.dig("result", "signed_url")
+        if answer["status"] == "complete" && url
+          status, body = @http.call("GET", url, {}, nil)
+          raise Error, "the export of D1 #{id} could not be fetched (#{status})" unless status == 200
+
+          return body
+        end
+        sleeper.call(1)
+        answer = request("POST", path, { output_format: "polling", current_bookmark: bookmark })
+      end
+      raise Error, "export of D1 #{id} did not finish"
+    end
+
     private
 
     def request(method, path, body = nil)

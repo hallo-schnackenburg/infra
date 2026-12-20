@@ -20,6 +20,8 @@ USAGE = <<~TEXT
          bin/infra release editor|id
          bin/infra deploy-app
          bin/infra wrangler --app APP --env pr-<number>|local-<name> [--root DIR]
+         bin/infra backup --env dev|production [--dry-run] [--allow-removals]
+         bin/infra restore photos|accounts|data --env dev|production [--dry-run] [--date YYYY-MM-DD]
 
     check     compares the names in the files of the repositories with infra.yaml and prints every difference
               with the line it should be; exits with 1 if there is one.
@@ -41,6 +43,14 @@ USAGE = <<~TEXT
               Then install the app in both organizations (the links are shown).
     wrangler  writes the wrangler file of a short-lived environment for an app (wrangler.<env>.toml next to its wrangler.toml, made of [env.dev])
               and prints its path; deploy with `wrangler deploy -c <path>`. Apps with a D1 database need `apply --env <env>` first.
+    backup    copies an environment to its bucket at Scaleway (infra.yaml `backup`): the files of the photo bucket that are not there yet
+              (storage class GLACIER), today's dump of the D1 database of `id` and a bundle of the data repository; removes what is no longer
+              kept. Run every night by .github/workflows/backup.yml. Fails, and removes nothing, when many files are missing from the photo
+              bucket at once; --allow-removals says they are meant to be gone. Needs SCW_ACCESS_KEY, SCW_SECRET_KEY, CLOUDFLARE_*
+              and the S3 keys of the photo bucket (S3_ACCESS_KEY_ID/S3_SECRET_ACCESS_KEY, else editor/server/.secrets/<env>).
+    restore   brings back from the backup what is missing, never overwriting: photos (a file in GLACIER is asked for first; run again after some
+              hours until nothing is on its way), accounts (only into an empty D1 database), data (only into a missing or empty repository).
+              --date picks the copy of that day (default: the newest).
     --dry-run changes nothing and only prints the list.
     --only    looks at and makes only what belongs to these apps (names of infra.yaml); what belongs to no app is left out
     --root    the folder that holds the repositories (default: the folder above this one)
@@ -50,6 +60,8 @@ root = File.expand_path("..", Infra::ROOT)
 env = nil
 dry_run = false
 only = nil
+allow_removals = false
+date = nil
 app = nil
 parser = OptionParser.new do |o|
   o.on("--root DIR") { |dir| root = File.expand_path(dir) }
@@ -57,6 +69,8 @@ parser = OptionParser.new do |o|
   o.on("--app APP") { |name| app = name }
   o.on("--dry-run") { dry_run = true }
   o.on("--only LIST") { |list| only = list.split(",").map(&:strip) }
+  o.on("--allow-removals") { allow_removals = true }
+  o.on("--date DAY") { |day| date = day }
 end
 arguments = parser.parse(ARGV)
 command = arguments.first
@@ -160,6 +174,41 @@ when "apply"
       warn "stopped at #{failed.kind} #{failed.title}: #{error.message}"
       exit 1
     end
+  end
+when "backup", "restore"
+  config = Infra::Config.load
+  unless env && config.env_names.include?(env)
+    warn "--env #{config.env_names.join('|')} is needed"
+    exit 2
+  end
+  part = arguments[1]
+  if command == "restore" && !%w[photos accounts data].include?(part)
+    warn "restore photos|accounts|data --env #{env}"
+    exit 2
+  end
+  stores = Infra::Backup.stores(config, root, env)
+  unless stores
+    warn "SCW_ACCESS_KEY, SCW_SECRET_KEY (infra/.env) and the S3 keys of the photo bucket are needed (see bin/infra --help)"
+    exit 2
+  end
+  cloudflare = Infra::Cloudflare.from_env
+  log = ->(line) { puts "#{env}: #{line}" }
+  begin
+    if command == "backup"
+      Infra::Backup.new(config, env, **stores, cloudflare: cloudflare, runner: Infra::Runner.new, log: log, allow_removals: allow_removals, dry: dry_run).run
+      puts "#{env}: backup done#{dry_run ? ' (dry run, nothing written)' : ''}"
+    else
+      restore = Infra::Restore.new(config, root, env, **stores, cloudflare: cloudflare, runner: Infra::Runner.new, log: log, dry: dry_run,
+                                   workdir: File.join(Infra::ROOT, ".tmp", "restore"))
+      result = part == "photos" ? restore.photos : restore.public_send(part, date)
+      if part == "photos" && result[:copied] < result[:missing] && !dry_run
+        puts "#{env}: not all files are back yet; run the same command again in a few hours"
+        exit 3
+      end
+    end
+  rescue Infra::Backup::Error, Infra::Restore::Error, Infra::S3::Error, Infra::Cloudflare::Error => e
+    warn "#{env}: Error: #{e.message}"
+    exit 1
   end
 when "release"
   config = Infra::Config.load
