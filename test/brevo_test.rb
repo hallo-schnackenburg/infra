@@ -56,4 +56,9 @@ class BrevoTest < Minitest::Test
     assert_includes error.message, "(400) DKIM mismatch"
     refute_includes error.message, "secret-key"
   end
+
+  def test_the_mails_per_day
+    http = FakeHttp.new("GET /smtp/statistics/reports?startDate=2026-11-21&endDate=2026-12-20" => [200, { "reports" => [{ "date" => "2026-12-20", "requests" => 3 }] }])
+    assert_equal({ "2026-12-20" => { "date" => "2026-12-20", "requests" => 3 } }, Infra::Brevo.new(api_key: "k", http: http).daily_mails("2026-11-21", "2026-12-20"))
+  end
 end

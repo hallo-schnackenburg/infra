@@ -58,7 +58,7 @@ class DashboardTest < Minitest::Test
     calendar = sites.find { |s| s[:app] == "calendar" && s[:env] == "production" }
     assert_equal ["https://kalender.schnackenburg.de", 502, 502], [calendar[:url], calendar[:status], calendar[:health]]
     assert_nil sites.find { |s| s[:app] == "id" }[:health]
-    refute(sites.any? { |s| s[:app] == "website" }, "website has no address")
+    assert_equal ["https://neu.schnackenburg.de", nil], sites.find { |s| s[:app] == "website" && s[:env] == "production" }.values_at(:url, :health), "website has no /api"
   end
 
   def test_an_address_that_does_not_answer_is_named_by_its_error

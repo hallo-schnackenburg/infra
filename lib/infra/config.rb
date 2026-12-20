@@ -100,6 +100,14 @@ module Infra
       "#{config['host']}.#{domain(env)}"
     end
 
+    # The apps that count their page views with Cloudflare Web Analytics (infra.yaml `analytics`, production only), the token of an app's site
+    # there (nil while it is not written into infra.yaml), and the addresses its pages are served at.
+    def analytics_apps = app_names.select { |app| apps.fetch(app).key?("analytics") }
+
+    def analytics_token(app) = apps.fetch(app)["analytics"].to_s[/\A\h{32}\z/]
+
+    def analytics_hosts(app, env) = [host(app, env), "#{name(app, :pages, env)}.pages.dev"].compact
+
     def url(app, env)
       host = host(app, env)
       host && "https://#{host}"

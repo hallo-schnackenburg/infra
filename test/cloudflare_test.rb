@@ -43,4 +43,30 @@ class CloudflareTest < Minitest::Test
     error = assert_raises(Infra::Cloudflare::Error) { Infra::Cloudflare.new(account_id: "a", token: "t", http: ->(*) { [502, "<html>"] }).pages_projects }
     assert_match(/not JSON \(502\)/, error.message)
   end
+
+  def test_analytics_asks_graphql_for_the_account
+    seen = nil
+    http = lambda do |method, url, headers, body|
+      seen = [method, url, headers["Authorization"], JSON.parse(body)["query"]]
+      [200, JSON.generate(data: { viewer: { accounts: [{ w: [1] }] } })]
+    end
+    assert_equal({ "w" => [1] }, Infra::Cloudflare.new(account_id: "acc", token: "t", http: http).analytics("w: x { y }"))
+    assert_equal ["POST", "https://api.cloudflare.com/client/v4/graphql", "Bearer t"], seen.first(3)
+    assert_includes seen[3], %(accounts(filter: {accountTag: "acc"}) { w: x { y } })
+  end
+
+  def test_analytics_errors_come_in_a_200
+    http = ->(*) { [200, JSON.generate(data: nil, errors: [{ message: "not authorized for that account" }])] }
+    error = assert_raises(Infra::Cloudflare::Error) { Infra::Cloudflare.new(account_id: "a", token: "t", http: http).analytics("w") }
+    assert_match(/not authorized/, error.message)
+  end
+
+  def test_d1_query_gives_the_rows
+    http = lambda do |method, url, _headers, body|
+      raise "wrong call" unless method == "POST" && url.end_with?("/accounts/a/d1/database/db/query") && JSON.parse(body) == { "sql" => "SELECT 1" }
+
+      [200, JSON.generate(success: true, result: [{ results: [{ n: 4 }] }])]
+    end
+    assert_equal [{ "n" => 4 }], Infra::Cloudflare.new(account_id: "a", token: "t", http: http).d1_query("db", "SELECT 1")
+  end
 end

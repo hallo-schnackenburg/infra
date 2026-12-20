@@ -48,6 +48,19 @@ module Infra
       raise Error, "gh secret set #{name} -R #{repo} #{scope.join(' ')}: #{result.err.strip}".squeeze(" ") unless result.ok
     end
 
+    # The Actions variables of a repository: { name => value } (variables are not secret; the workflows read them as vars.<name>).
+    def variables(repo)
+      result = @runner.run("gh", "variable", "list", "-R", repo, "--json", "name,value")
+      raise Error, "gh variable list -R #{repo}: #{result.err.strip}" unless result.ok
+
+      JSON.parse(result.out.strip.empty? ? "[]" : result.out).to_h { |v| [v["name"], v["value"]] }
+    end
+
+    def set_variable(repo, name, value)
+      result = @runner.run("gh", "variable", "set", name, "-R", repo, "--body", value)
+      raise Error, "gh variable set #{name} -R #{repo}: #{result.err.strip}" unless result.ok
+    end
+
     # Whether a repository has the deployment environment `env` (where environment secrets live), and making it (safe to repeat).
     def environment?(repo, env) = @runner.run("gh", "api", "repos/#{repo}/environments/#{env}", "--jq", ".name").ok
 

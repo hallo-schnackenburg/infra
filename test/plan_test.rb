@@ -11,7 +11,10 @@ class PlanTest < Minitest::Test
     ALL_SECRETS = %w[JWT_PRIVATE_KEY BREVO_API_KEY ANTHROPIC_API_KEY GITHUB_APP_PRIVATE_KEY GITHUB_CLIENT_SECRET SESSION_SECRET WEBHOOK_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY UPLOAD_LINK_SECRET DEV_LOGIN_PASSWORD].freeze
     attr_reader :calls
 
+    attr_writer :rum_sites
+
     def initialize(projects = {}, domain_states = {})
+      @rum_sites = []
       @projects = projects
       @domain_states = domain_states
       @calls = []
@@ -25,6 +28,8 @@ class PlanTest < Minitest::Test
         in ["GET", %r{\A/pages/projects\?}] then @projects.keys.map { |name| { "name" => name } }
         in ["GET", %r{\A/pages/projects/([^/]+)/domains\z}]
           @projects.fetch(Regexp.last_match(1)).map { |name| { "name" => name }.merge(@domain_states.fetch(name, {})) }
+        in ["GET", %r{\A/rum/site_info/list}] then @rum_sites
+        in ["POST", "/rum/site_info"] then (@rum_sites << { "site_tag" => "tag-#{@rum_sites.size}", "site_token" => "token-#{@rum_sites.size}" }).last
         else {}
         end
       [200, JSON.generate(success: true, result: result)]
@@ -34,9 +39,11 @@ class PlanTest < Minitest::Test
   class FakeRunner
     Result = Infra::Runner::Result
     ALL_SECRETS = %w[JWT_PRIVATE_KEY BREVO_API_KEY ANTHROPIC_API_KEY GITHUB_APP_PRIVATE_KEY GITHUB_CLIENT_SECRET SESSION_SECRET WEBHOOK_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY UPLOAD_LINK_SECRET DEV_LOGIN_PASSWORD].freeze
-    attr_reader :calls, :stdins, :secret_sets
+    attr_reader :calls, :stdins, :secret_sets, :variable_sets
 
-    def initialize(databases: [], create_out: "created #{UUID}\n", rulesets: {}, branches: [], installations: [], installations_ok: true, secrets: ALL_SECRETS, secrets_ok: true, bulk_ok: true, app_repos: nil, repo_secrets: {}, default_branch: "dev", ruleset_refs: {})
+    def initialize(databases: [], create_out: "created #{UUID}\n", rulesets: {}, branches: [], installations: [], installations_ok: true, secrets: ALL_SECRETS, secrets_ok: true, bulk_ok: true, app_repos: nil, repo_secrets: {}, default_branch: "dev", ruleset_refs: {}, variables: {})
+      @variables = variables
+      @variable_sets = []
       @default_branch = default_branch
       @ruleset_refs = ruleset_refs
       @app_repos = app_repos
@@ -60,6 +67,10 @@ class PlanTest < Minitest::Test
       case command
       in ["npx", "wrangler", "secret", "list", "--format", "json", "--env", _]
         Result.new(out: JSON.generate(@secrets.map { |name| { "name" => name, "type" => "secret_text" } }), err: @secrets_ok ? "" : "Worker not found\nmore", ok: @secrets_ok)
+      in ["gh", "variable", "list", "-R", repo, "--json", "name,value"] then Result.new(out: JSON.generate(@variables.fetch(repo, {}).map { |n, v| { name: n, value: v } }), err: "", ok: true)
+      in ["gh", "variable", "set", name, "-R", repo, "--body", value]
+        @variable_sets << [repo, name, value]
+        Result.new(out: "", err: "", ok: true)
       in ["npm", "install", *] then Result.new(out: "", err: "", ok: true)
       in ["npm", "run", /\Adeploy:/]
         Result.new(out: "", err: "", ok: true)
@@ -863,5 +874,23 @@ class PlanTest < Minitest::Test
 
   def test_the_apps_are_looked_at_in_the_first_environment_only
     assert_nil plan("production").items.find { |i| i.title == "GitHub App actions-sync-across-consumers" }
+  end
+  def test_the_token_of_infra_yaml_becomes_the_variable_of_the_production_sites
+    config = Infra::Config.load
+    config.apps["news"]["analytics"] = "0123456789abcdef0123456789abcdef"
+    config.apps["calendar"]["analytics"] = "fedcba9876543210fedcba9876543210"
+    config.apps["photos"]["analytics"] = "<paste the token>" # not a token: as if none were there
+    @config = config
+    runner = FakeRunner.new(variables: { "hallo-schnackenburg/news" => { "WEB_ANALYTICS_TOKEN" => "0123456789abcdef0123456789abcdef" }, "hallo-schnackenburg/calendar" => { "WEB_ANALYTICS_TOKEN" => "old" } })
+    p = plan("production", runner: runner)
+    assert_equal({ "hallo-schnackenburg/calendar: WEB_ANALYTICS_TOKEN" => :sync, "hallo-schnackenburg/news: WEB_ANALYTICS_TOKEN" => :ok,
+                   "hallo-schnackenburg/photos: WEB_ANALYTICS_TOKEN" => :manual, "hallo-schnackenburg/website: WEB_ANALYTICS_TOKEN" => :manual }, statuses(p, "analytics").sort.to_h)
+    assert_includes p.items.find { |i| i.title == "hallo-schnackenburg/photos: WEB_ANALYTICS_TOKEN" }.detail, "fotos.schnackenburg.de"
+    p.apply
+    assert_equal [%w[hallo-schnackenburg/calendar WEB_ANALYTICS_TOKEN fedcba9876543210fedcba9876543210]], runner.variable_sets
+  end
+
+  def test_the_dev_sites_do_not_count
+    assert_empty plan("dev").items.select { |i| i.kind == "analytics" }
   end
 end

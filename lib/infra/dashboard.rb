@@ -14,13 +14,14 @@ module Infra
     HEALTH = %w[editor photos news calendar].freeze
     SCHEDULED = "schedule"
 
-    def initialize(config, root, runner:, cloudflare:, stores:, plan: nil, http: nil, now: Time.now)
+    def initialize(config, root, runner:, cloudflare:, stores:, plan: nil, usage: nil, http: nil, now: Time.now)
       @config = config
       @root = root
       @runner = runner
       @cloudflare = cloudflare
       @stores = stores # env -> { source:, target: } or nil
       @plan = plan # env -> items of `apply --dry-run`, or nil
+      @usage = usage # an Infra::Usage, or nil
       @http = http || method(:net_get)
       @now = now
     end
@@ -37,7 +38,8 @@ module Infra
         storage: -> { each_env { |env| storage(env) } },
         d1: -> { each_env { |env| d1(env) } },
         ephemeral: -> { ephemeral },
-        open: -> { each_env { |env| open_items(env) } }
+        open: -> { each_env { |env| open_items(env) } },
+        usage: -> { @usage ? @usage.collect : { skipped: true } }
       }
       threads = jobs.transform_values { |job| Thread.new { job.call rescue [{ error: $!.message }] } }
       threads.transform_values(&:value).merge(generated: @now, envs: envs, map_pages: map_pages, map_workers: map_workers)
@@ -195,6 +197,7 @@ module Infra
           <header><h1>Infra</h1><p class="meta">#{h(@d[:generated].localtime.strftime('%-d.%-m.%Y, %H:%M'))}</p></header>
           <section><h2>Übersicht</h2>#{map}</section>
           #{sites}
+          #{usage}
           #{runs}
           #{releases}
           #{data}
@@ -234,6 +237,12 @@ module Infra
         svg .col { font: 600 11px var(--font-body, system-ui, sans-serif); fill: var(--muted, #6b6b73); letter-spacing: .04em; text-transform: uppercase; }
         svg .edge { fill: none; stroke: #a1a1aa; stroke-width: 1.2; }
         svg .edge.back { stroke-dasharray: 4 4; }
+        tr.group th { color: var(--foreground, #18181b); padding-top: 18px; border-top: 0; }
+        table.usage th.env { border-bottom: 1px solid var(--border, #e4e4e7); }
+        table.usage td.gap { padding-right: 32px; }
+        svg.spark { display: inline-block; width: 120px; min-width: 0; height: 24px; vertical-align: middle; }
+        svg.spark rect { fill: var(--muted, #6b6b73); } svg.spark rect.zero { fill: var(--border, #e4e4e7); }
+        svg.spark rect:hover { fill: var(--foreground, #18181b); }
       CSS
 
       private
@@ -374,6 +383,54 @@ module Infra
         section("Offen (apply --dry-run)", body)
       end
 
+      # One row per metric, dev and production side by side; a metric of all environments (mails, all Workers) fills the first block.
+      def usage
+        u = @d[:usage]
+        return section("Nutzung", %(<p class="muted">#{h(u.first[:error])}</p>)) if u.is_a?(Array)
+        return "" if u[:skipped]
+
+        days = u[:days]
+        width = 1 + envs.size * 4
+        rows = []
+        u[:rows].group_by { |r| r[:group] }.each do |group, list|
+          rows << %(<tr class="group"><th colspan="#{width}">#{h(group)}</th></tr>)
+          list.select { |r| r[:error] }.each { |r| rows << %(<tr><td>#{h(r[:env])}</td><td colspan="#{width - 1}">#{dot('bad', r[:error])}</td></tr>) }
+          list.reject { |r| r[:error] }.group_by { |r| r[:label] }.each do |label, same|
+            label = "#{label} (Grenze #{number(same.first[:limit])} am Tag)" if same.first[:limit]
+            blocks = same.first[:env] ? envs.map { |env| same.find { |r| r[:env] == env } } : [same.first] + [nil] * (envs.size - 1)
+            rows << %(<tr><td>#{h(label)}</td>#{blocks.map { |r| usage_cells(r, days) }.join}</tr>)
+          end
+        end
+        sub = %w[Heute 7\ Tage 30\ Tage].map { |t| %(<th class="num">#{t}</th>) }.join + "<th>Verlauf</th>"
+        head = %(<tr><th></th>#{envs.map { |env| %(<th colspan="4" class="env">#{h(env)}</th>) }.join}</tr><tr><th>Kennzahl</th>#{sub * envs.size}</tr>)
+        section("Nutzung", %(<table class="usage"><thead>#{head}</thead><tbody>#{rows.join}</tbody></table>))
+      end
+
+      def usage_cells(r, days)
+        return %(<td></td><td></td><td></td><td class="gap"></td>) unless r
+        return %(<td colspan="4" class="muted gap">nicht eingerichtet</td>) if r[:missing]
+        return %(<td class="num">#{number(r[:value])}</td><td></td><td></td><td class="gap"></td>) unless r[:series]
+
+        s = r[:series]
+        fmt = ->(n) { r[:bytes] ? size(n) : number(n) }
+        week = s.last(7).sum
+        week_cell = r[:bad_above] && week > r[:bad_above] ? dot("bad", fmt.call(week)) : fmt.call(week)
+        today = r[:limit] ? dot(s.max > r[:limit] * 0.8 ? "warn" : "ok", fmt.call(s.last)) : fmt.call(s.last)
+        %(<td class="num">#{today}</td><td class="num">#{week_cell}</td><td class="num">#{fmt.call(s.sum)}</td><td class="gap">#{spark(s, days, r[:bytes])}</td>)
+      end
+
+      def number(n) = n.to_i.to_s.reverse.scan(/\d{1,3}/).join(".").reverse
+
+      # Thirty bars, one per day, the highest at full height; the date and figure of a bar show on hover.
+      def spark(series, days, bytes)
+        top = [series.max, 1].max
+        bars = series.each_with_index.map do |n, i|
+          height = n.zero? ? 1 : [(n * 22.0 / top).round(1), 2].max
+          %(<rect#{n.zero? ? ' class="zero"' : ''} x="#{i * 4}" y="#{24 - height}" width="3" height="#{height}" rx="1"><title>#{h(Date.parse(days[i]).strftime('%-d.%-m.'))}: #{h(bytes ? size(n) : number(n))}</title></rect>)
+        end
+        %(<svg class="spark" viewBox="0 0 120 24" role="img" aria-label="Verlauf 30 Tage">#{bars.join}</svg>)
+      end
+
       def ephemeral
         rows = Array(@d[:ephemeral])
         body = rows.empty? ? %(<p class="muted">Keine</p>) : table(["Worker"], rows.map { |r| [r[:error] ? dot("bad", r[:error]) : h(r[:name])] })
@@ -393,8 +450,8 @@ module Infra
           ["Besucher", [[:visitors, "Browser", "Seiten und Editor", nil]]],
           ["Pages", pages.map { |app, host| [:"page_#{app}", app, host, state.call(app)] }],
           ["Worker", workers.map { |app, name| [:"worker_#{app}", app, name, app == "id" ? state.call("id") : state.call(app == "api" ? "photos" : app)] }],
-          ["Daten", [[:d1, "D1", "Konten von id", d1_state], [:bucket, "Hetzner", "Fotos (Bucket)", storage_state],
-                     [:repos, "GitHub", "Daten-Repositories", nil], [:brevo, "Brevo", "Anmelde-Mails", nil]]],
+          ["Daten", [[:brevo, "Brevo", "Anmelde-Mails", nil], [:d1, "D1", "Konten von id", d1_state],
+                     [:bucket, "Hetzner", "Fotos (Bucket)", storage_state], [:repos, "GitHub", "Daten-Repositories", nil]]],
           ["Bau und Sicherung", [[:scaleway, "Scaleway", "Sicherung (Glacier)", storage_state], [:actions, "GitHub Actions", "Seiten bauen, Sicherung", nil]]]
         ]
         gap_x = 60
@@ -407,6 +464,9 @@ module Infra
           top = 40 + (rows - nodes.size) * (NODE_H + 18) / 2.0
           nodes.each_with_index { |(id, *), r| at[id] = [x, top + r * (NODE_H + 18)] }
         end
+        # The backup and the builds level with what they copy from, so those lines run straight.
+        at[:scaleway] = [at[:scaleway][0], at[:bucket][1]]
+        at[:actions] = [at[:actions][0], at[:repos][1]]
         edges = []
         pages.each_key { |app| edges << [:visitors, :"page_#{app}"] }
         behind = { "photos" => "api", "news" => "api", "calendar" => "api", "editor" => "editor", "id" => "id" }

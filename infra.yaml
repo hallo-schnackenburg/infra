@@ -46,6 +46,9 @@ environments:
 # worker_dir  where the Worker's wrangler.toml and .secrets/<env> are, from the app's folder
 # secrets  the secrets the Worker needs (names only; the values are in <worker_dir>/.secrets/<env>); `secrets_in` limits one to some environments
 # host     where it is reached (without the domain); `hosts_in` limits it to some environments
+# analytics  the token of the app's site at Cloudflare Web Analytics (production only; no cookies, nothing kept in the browser): apply puts it into
+#          the repository variable WEB_ANALYTICS_TOKEN, the workflow `build` into the pages. The sites are made by hand in the dashboard (Web
+#          Analytics › Add a site): Cloudflare refuses its API for them to our tokens
 apps:
   id:
     repo: id
@@ -78,17 +81,22 @@ apps:
     repo: calendar
     required_check: test
     pages: schnackenburg-calendar-%{env}
+    analytics:
     host: kalender
   news:
     repo: news
     required_check: test
     pages: schnackenburg-news-%{env}
+    analytics:
     host: news
   photos:
     repo: photos
     required_check: test
     pages: schnackenburg-photos-%{env}
+    analytics:
     host: fotos
   website:
     repo: website
     pages: schnackenburg-website-%{env}
+    host: neu   # until the site replaces the WordPress site at schnackenburg.de; not for search engines until then
+    analytics:

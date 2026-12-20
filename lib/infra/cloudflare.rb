@@ -64,6 +64,21 @@ module Infra
     # Taking a custom domain off a project (a domain can belong to one project of the account only).
     def remove_pages_domain(project, domain) = request("DELETE", "/pages/projects/#{project}/domains/#{domain}")
 
+    # A query of the GraphQL analytics API for this account: the data of `viewer.accounts[0]`.
+    def analytics(fields)
+      query = %({ viewer { accounts(filter: {accountTag: "#{@account_id}"}) { #{fields} } } })
+      status, text = @http.call("POST", "#{BASE}/graphql", { "Authorization" => "Bearer #{@token}", "Content-Type" => "application/json" }, JSON.generate(query: query))
+      data = JSON.parse(text.to_s.empty? ? "{}" : text)
+      raise Error, "analytics failed (#{status}) #{Array(data["errors"]).map { |e| e["message"] }.join("; ")}".strip if status != 200 || data["errors"]
+
+      data.dig("data", "viewer", "accounts", 0) || {}
+    rescue JSON::ParserError
+      raise Error, "analytics: the answer is not JSON (#{status})"
+    end
+
+    # The rows of a read-only SQL statement on a D1 database.
+    def d1_query(id, sql) = request("POST", "/d1/database/#{id}/query", { sql: sql }).dig(0, "results") || []
+
     # The names of the Workers of the account, and taking one down (also when other Workers are bound to it).
     def worker_scripts = request("GET", "/workers/scripts").map { |script| script["id"] }
 

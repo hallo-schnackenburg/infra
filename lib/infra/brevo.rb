@@ -40,6 +40,11 @@ module Infra
       request("PUT", "/senders/domains/#{name}/authenticate")
     end
 
+    # The mails sent through Brevo per day: { "YYYY-MM-DD" => { "requests" =>, "delivered" =>, "hardBounces" =>, … } }; days without mails are left out.
+    def daily_mails(from, to)
+      Array(request("GET", "/smtp/statistics/reports?startDate=#{from}&endDate=#{to}")["reports"]).to_h { |day| [day["date"], day] }
+    end
+
     # The DNS records of an answer, whatever their keys are called: [{ host:, type:, value: }], with `host` as Brevo gives it ("@" is the domain itself).
     def self.records(data)
       (data["dns_records"] || {}).values.select { |r| r.is_a?(Hash) && r["host_name"] && r["type"] && r["value"] }

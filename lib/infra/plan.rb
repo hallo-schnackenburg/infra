@@ -27,12 +27,14 @@ module Infra
       [:github_apps, %i[github_apps], []],
       [:secrets, %i[secrets], %i[pages d1]],
       [:backup, %i[backup], []],
+      [:analytics, %i[analytics], []],
       [:mail, %i[mail_domain], []],
       [:data_repo, %i[data_repo_clone], []]
     ].freeze
     # What the line of a group is called while apply looks at it.
     LABELS = { pages: "Pages", d1: "D1", rulesets: "Rulesets", repo_secrets: "Actions secrets", dns: "DNS", bucket: "Bucket", github_app: "GitHub App",
-               github_apps: "Other GitHub Apps", secrets: "Worker secrets", mail: "Mail", data_repo: "Data repository", backup: "Backup" }.freeze
+               github_apps: "Other GitHub Apps", secrets: "Worker secrets", mail: "Mail", data_repo: "Data repository", backup: "Backup",
+               analytics: "Web Analytics" }.freeze
     # What a short-lived environment (pr-<n>, local-<name>) has of its own; the rest of the list belongs to dev and production.
     EPHEMERAL_GROUPS = %i[d1 secrets data_repo].freeze
     # What belongs to no app: left out when only some apps are asked for.
@@ -854,6 +856,36 @@ module Infra
           @github.create_environment(repo, @env)
           @github.set_secret(repo, name, values[name], env: @env)
         end
+      end
+    end
+
+    # Web Analytics of the sites that count their page views, production only (no cookies, nothing kept in the browser): the token of the app's
+    # site at Cloudflare (infra.yaml `analytics`) in the repository variable WEB_ANALYTICS_TOKEN. Cloudflare refuses its API for these sites to
+    # our tokens, so a person makes the site in the dashboard and writes its token into infra.yaml.
+    ANALYTICS_VARIABLE = "WEB_ANALYTICS_TOKEN"
+
+    def analytics
+      return unless @env == "production"
+
+      apps = scoped_apps & @config.analytics_apps
+      return if apps.empty?
+      return add("analytics", :manual, "Web Analytics", "gh is not usable") unless @github
+
+      say "GitHub: variables of the sites that count their page views"
+      apps.each do |app|
+        repo = "#{@config.org}/#{@config.apps.fetch(app).fetch('repo')}"
+        title = "#{repo}: #{ANALYTICS_VARIABLE}"
+        token = @config.analytics_token(app)
+        unless token
+          next add("analytics", :manual, title, "make a site for #{@config.analytics_hosts(app, @env).first} at dash.cloudflare.com › Web Analytics › Add a site " \
+                                                "(JS snippet) and write its token (data-cf-beacon) into infra.yaml as `analytics` of #{app}, then run apply again")
+        end
+        next add("analytics", :ok, title) if @github.variables(repo)[ANALYTICS_VARIABLE] == token
+
+        add("analytics", :sync, title, "sets it to the token of infra.yaml; the next build of #{app} counts its page views",
+            commands: ["gh variable set #{ANALYTICS_VARIABLE} -R #{repo}"]) { @github.set_variable(repo, ANALYTICS_VARIABLE, token) }
+      rescue GitHub::Error => e
+        add("analytics", :manual, title, e.message)
       end
     end
 

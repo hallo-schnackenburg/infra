@@ -53,7 +53,7 @@ USAGE = <<~TEXT
               hours until nothing is on its way), accounts (only into an empty D1 database), data (only into a missing or empty repository).
               --date picks the copy of that day (default: the newest).
     dashboard writes a page with the state of dev and production (map of the parts, addresses, workflows, releases, data, buckets and backup,
-              D1, what apply would do, short-lived environments) to .tmp/dashboard.html and opens it. --fast leaves out what apply would do.
+              usage of the last 30 days, D1, what apply would do, short-lived environments) to .tmp/dashboard.html and opens it. --fast leaves out what apply would do.
     --dry-run changes nothing and only prints the list.
     --only    looks at and makes only what belongs to these apps (names of infra.yaml); what belongs to no app is left out
     --root    the folder that holds the repositories (default: the folder above this one)
@@ -192,9 +192,10 @@ when "dashboard"
     Infra::Plan.new(config, root, name, cloudflare: cloudflare, github: Infra::GitHub.new(runner, tokens: sandbox_tokens(config)),
                                         dnsimple: Infra::DNSimple.from_env(config.zone), brevo: Infra::Brevo.from_env, runner: runner).build.items
   end
+  usage = Infra::Usage.new(config, runner: runner, cloudflare: cloudflare, brevo: Infra::Brevo.from_env, stores: ->(name) { Infra::Backup.stores(config, root, name) })
   warn "… asking the services"
   data = Infra::Dashboard.new(config, root, runner: runner, cloudflare: cloudflare, stores: ->(name) { Infra::Backup.stores(config, root, name) },
-                                            plan: fast ? nil : plan).collect
+                                            plan: fast ? nil : plan, usage: usage).collect
   tokens = File.join(root, "style", "tokens.css")
   out = File.join(Infra::ROOT, ".tmp", "dashboard.html")
   FileUtils.mkdir_p(File.dirname(out))
