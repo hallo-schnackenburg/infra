@@ -22,7 +22,7 @@ module Infra
       [:repo_secrets, %i[repo_secrets], []],
       [:dns, %i[dns], [:pages]],
       [:bucket, %i[bucket], []],
-      [:github_app, %i[github_app], []],
+      [:github_app, %i[github_app github_app_webhook], []],
       [:github_apps, %i[github_apps], []],
       [:secrets, %i[secrets], %i[pages d1]],
       [:mail, %i[mail_domain], []],
@@ -42,7 +42,8 @@ module Infra
     end
 
     def initialize(config, root, env, cloudflare: nil, github: nil, dnsimple: nil, brevo: nil, s3: ->(settings) { S3.new(**settings) }, runner: Runner.new, progress: ->(_message) {},
-                   dns_visible: Plan.public_dns, sleeper: ->(seconds) { sleep(seconds) }, wait_every: 15, only: nil, jobs: 6, credentials: Plan.credentials)
+                   dns_visible: Plan.public_dns, sleeper: ->(seconds) { sleep(seconds) }, wait_every: 15, only: nil, jobs: 6, credentials: Plan.credentials,
+                   github_app: ->(slug, client_id, private_key) { GitHubApp.new(slug: slug, client_id: client_id, private_key: private_key) })
       @config = config
       @root = root
       @env = env
@@ -58,6 +59,7 @@ module Infra
       @wait_every = wait_every
       @only = only
       @credentials = credentials
+      @github_app = github_app
       @ephemeral = config.ephemeral?(env)
       @jobs = jobs
       @items = []
@@ -240,17 +242,43 @@ module Infra
 
         project = @config.name(app, :pages, @env)
         say("Cloudflare: domains of #{project}") if @existing_projects.include?(project)
-        present = @existing_projects.include?(project) ? @cloudflare.pages_domains(project) : []
-        if present.include?(host)
-          add("domain", :ok, "#{host} at #{project}")
+        present = @existing_projects.include?(project) ? @cloudflare.pages_domain_states(project) : {}
+        if present.key?(host)
+          domain_item(project, host, present.fetch(host))
         else
-          add("domain", :create, "#{host} at #{project}", "custom domain of the Pages project",
+          holder = stale_domain_holder(host)
+          detail = holder ? "custom domain of the Pages project (moved from #{holder}, which is not in infra.yaml)" : "custom domain of the Pages project"
+          add("domain", :create, "#{host} at #{project}", detail,
               commands: [%(curl -X POST "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/#{project}/domains" ) +
                          %(-H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" --data '{"name":"#{host}"}')]) do
+            @cloudflare.remove_pages_domain(holder, host) if holder
             @cloudflare.add_pages_domain(project, host)
           end
         end
       end
+    end
+
+    # A domain belongs to one Pages project only. A project that is not in infra.yaml (an old name) that still holds the host must give it up first.
+    def stale_domain_holder(host)
+      managed = @config.apps.keys.flat_map { |app| @config.env_names.map { |env| @config.name(app, :pages, env) } }.compact
+      (@existing_projects - managed).find { |other| @cloudflare.pages_domains(other).include?(host) }
+    end
+
+    # A domain that Cloudflare has not validated yet has no certificate: the address answers nothing over TLS (the smoke test of a deploy fails).
+    # It is a wait (initializing, pending: minutes to hours after the DNS record points to the project), or something to look at (error and the like).
+    PENDING_DOMAIN = %w[initializing pending].freeze
+
+    def domain_item(project, host, state)
+      title = "#{host} at #{project}"
+      return add("domain", :ok, title) if state[:status].nil? || state[:status] == "active"
+
+      detail = "Cloudflare says #{state[:status]}#{": #{state[:message]}" if state[:message]}"
+      return add("domain", :manual, title, "#{detail}; look at Workers & Pages → #{project} → Custom domains") unless PENDING_DOMAIN.include?(state[:status])
+
+      add("domain", :wait, title, "#{detail}: no certificate yet, the address does not answer over TLS until it is active", ready: lambda {
+        now = @cloudflare.pages_domain_states(project)[host]
+        now.nil? || now[:status] == "active" ? nil : "Cloudflare: #{host} is still #{now[:status]}#{": #{now[:message]}" if now[:message]}"
+      })
     end
 
     # The D1 databases: made with wrangler (it prints the id), and the id written into wrangler.toml of the app.
@@ -398,7 +426,8 @@ module Infra
       end
     end
 
-    # The CNAME records of the hosts, at DNSimple. An existing record with another target is not changed: it is listed for a person.
+    # The CNAME records of the hosts, at DNSimple. A record that points to another Pages address (a project that has been renamed) is pointed to the
+    # right one; one with any other target is not changed: it is listed for a person.
     def dns
       pages_apps.each do |app|
         host = @config.host(app, @env)
@@ -411,13 +440,20 @@ module Infra
 
         say("DNSimple: record #{record}")
         begin
-          present = @dnsimple.cname(record)
+          found = @dnsimple.cname_record(record)
+          present = found&.fetch(:content)
           others = present ? [] : @dnsimple.others(record)
         rescue DNSimple::Error => e
           next add("dns", :manual, "CNAME #{record}", "#{e.message}; #{line}")
         end
         if present == target
           add("dns", :ok, "CNAME #{record}")
+        elsif present&.end_with?(".pages.dev")
+          add("dns", :sync, "CNAME #{record}", "points to #{present}, will point to #{target}",
+              commands: [%(curl -X PATCH "https://api.dnsimple.com/v2/$DNSIMPLE_ACCOUNT_ID/zones/#{@config.zone}/records/#{found.fetch(:id)}" -H "Authorization: Bearer $DNSIMPLE_API_TOKEN" ) +
+                         %(-H "Accept: application/json" -H "Content-Type: application/json" --data '{"content":"#{target}"}')]) do
+            @dnsimple.update_cname(found.fetch(:id), target)
+          end
         elsif present
           add("dns", :manual, "CNAME #{record}", "points to #{present}, should be #{target}: change it at DNSimple")
         elsif others.any?
@@ -736,7 +772,7 @@ module Infra
       lacking += (APP_EVENTS - installation.fetch("events", [])).map { |event| "event #{event}" }
       return app_to_do("lacking: #{lacking.join(', ')}") unless lacking.empty?
 
-      add("app", :ok, "GitHub App #{slug}", "installed, permissions and events as needed (callback and webhook address cannot be read: check them once)")
+      add("app", :ok, "GitHub App #{slug}", "installed, permissions and events as needed (the callback address cannot be read: check it once)")
     rescue GitHub::Error => e
       app_to_do(e.message.lines.first.to_s.strip)
     end
@@ -773,6 +809,46 @@ module Infra
       rescue GitHub::Error => e
         raise GitHub::Error, "#{e.message}\nAdd #{repo} by hand, or better set the app to All repositories once: https://github.com/organizations/#{@config.org}/settings/installations/#{id}"
       end
+    end
+
+    # Where the webhook of the editor's app points: the central Worker, behind the editor's address. Only where the editor has an address (production);
+    # in dev it is a tunnel that changes. The app is asked as itself (its private key and the webhook secret are in the secrets file of the Worker that has them).
+    # A variable of [env.<env>.vars] in the wrangler.toml of the app's Worker, or nil.
+    def worker_var(app, key)
+      toml = Toml.new(File.read(File.join(@config.worker_dir(app, @root), "wrangler.toml")))
+      vars = toml.entries("env.#{@env}.vars").first
+      vars && toml.value(vars, key)
+    end
+
+    def github_app_webhook
+      base = @config.url("editor", @env) or return
+      slug = @config.github_app(@env)
+      expected = "#{base}/api/hook/github"
+      title = "webhook of #{slug}"
+      owner = @config.app_names.find { |name| @config.secrets(name, @env).include?("GITHUB_APP_PRIVATE_KEY") }
+      file = owner && File.join(@config.worker_dir(owner, @root), ".secrets", @env)
+      values = file ? secret_values(file) : {}
+      key = values["GITHUB_APP_PRIVATE_KEY"]
+      secret = values["WEBHOOK_SECRET"]
+      unless key && secret
+        return add("webhook", :manual, title, "GITHUB_APP_PRIVATE_KEY and WEBHOOK_SECRET are needed in #{file || 'the secrets file of the Worker'} (then apply sets the webhook to #{expected})")
+      end
+
+      client_id = owner && worker_var(owner, "GITHUB_CLIENT_ID")
+      unless client_id
+        return add("webhook", :manual, title, "GITHUB_CLIENT_ID is missing in [env.#{@env}.vars] of the wrangler.toml of the Worker")
+      end
+
+      say "GitHub: webhook of the app #{slug}"
+      app = @github_app.call(slug, client_id, key)
+      return add("webhook", :ok, title, expected) if app.hook_url == expected
+
+      add("webhook", :create, title, "points to #{expected} (with the secret WEBHOOK_SECRET of #{file})",
+          commands: ["open https://github.com/organizations/#{@config.org}/settings/apps/#{slug}"]) do
+        app.set_hook(expected, secret)
+      end
+    rescue GitHubApp::Error => e
+      add("webhook", :manual, title, e.message.lines.first.to_s.strip)
     end
 
     def app_to_do(reason)

@@ -34,9 +34,17 @@ module Infra
     end
 
     # The content of the CNAME record `name`, or nil if there is none. Without a trailing dot.
-    def cname(name)
-      contents(name, "CNAME").first&.chomp(".")
+    def cname(name) = cname_record(name)&.fetch(:content)
+
+    # { id:, content: } of the CNAME record `name`, or nil if there is none.
+    def cname_record(name)
+      records = request("GET", "/records?name=#{URI.encode_www_form_component(name)}&type=CNAME")
+      found = records.find { |r| r["name"] == name && r["type"] == "CNAME" } or return nil
+      { id: found["id"], content: found["content"].to_s.chomp(".") }
     end
+
+    # Points an existing CNAME record to another target.
+    def update_cname(id, content) = request("PATCH", "/records/#{id}", { content: content })
 
     # The records of another type on the same name (a CNAME cannot exist next to them): [{ id:, type:, content: }].
     def others(name)

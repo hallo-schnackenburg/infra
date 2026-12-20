@@ -84,7 +84,7 @@ class EnvironmentsTest < Minitest::Test
   end
 
   def test_names_follow_the_environment
-    assert_equal "editor-worker-pr-12", @config.name("editor", :worker, "pr-12")
+    assert_equal "schnackenburg-editor-worker-pr-12", @config.name("editor", :worker, "pr-12")
     assert_equal "hallo-schnackenburg-dev/database-pr-12", @config.data_repo_slug("pr-12")
     assert_equal "hallo-schnackenburg-dev/database-local-sven", @config.data_repo_slug("local-sven")
     assert_equal "#{@config.org}/database-dev", @config.data_repo_source
@@ -139,14 +139,14 @@ class EnvironmentsTest < Minitest::Test
   end
 
   def test_destroy_deletes_what_belongs_to_the_environment_and_nothing_else
-    http = Http.new(%w[editor-worker-pr-12 editor-worker-pr-13 editor-worker-dev schnackenburg-id-worker-pr-12])
+    http = Http.new(%w[schnackenburg-editor-worker-pr-12 schnackenburg-editor-worker-pr-13 schnackenburg-editor-worker-dev schnackenburg-id-worker-pr-12])
     runner = Runner.new(databases: %w[schnackenburg-id-pr-12 schnackenburg-id-pr-13 schnackenburg-id-dev], repos: ["hallo-schnackenburg-dev/database-pr-12"])
     destroy = Infra::Destroy.new(@config, @root, "pr-12", cloudflare: cloudflare(http), github: Infra::GitHub.new(runner), runner: runner).build
-    assert_equal [%w[d1 schnackenburg-id-pr-12], %w[data hallo-schnackenburg-dev/database-pr-12], %w[worker editor-worker-pr-12], %w[worker schnackenburg-id-worker-pr-12]],
+    assert_equal [%w[d1 schnackenburg-id-pr-12], %w[data hallo-schnackenburg-dev/database-pr-12], %w[worker schnackenburg-editor-worker-pr-12], %w[worker schnackenburg-id-worker-pr-12]],
                  destroy.items.map { |i| [i.kind, i.title] }.sort
     refute(http.calls.any? { |method, _| method == "DELETE" }, "building the list deletes nothing")
     destroy.run
-    assert_equal [["DELETE", "/workers/scripts/editor-worker-pr-12?force=true"], ["DELETE", "/workers/scripts/schnackenburg-id-worker-pr-12?force=true"]], http.calls.select { |m, _| m == "DELETE" }.sort
+    assert_equal [["DELETE", "/workers/scripts/schnackenburg-editor-worker-pr-12?force=true"], ["DELETE", "/workers/scripts/schnackenburg-id-worker-pr-12?force=true"]], http.calls.select { |m, _| m == "DELETE" }.sort
     assert_includes runner.calls, ["gh", "api", "-X", "DELETE", "repos/hallo-schnackenburg-dev/database-pr-12"]
     assert_includes runner.calls, ["npx", "wrangler", "d1", "delete", "schnackenburg-id-pr-12", "-y"]
     refute(runner.calls.any? { |c| c.include?("schnackenburg-id-pr-13") && c.include?("delete") })
@@ -159,7 +159,7 @@ class EnvironmentsTest < Minitest::Test
   end
 
   def test_prune_finds_the_environments_of_closed_pull_requests_only
-    http = Http.new(%w[editor-worker-pr-12 editor-worker-pr-13 editor-worker-dev editor-worker-local-sven])
+    http = Http.new(%w[schnackenburg-editor-worker-pr-12 schnackenburg-editor-worker-pr-13 schnackenburg-editor-worker-dev schnackenburg-editor-worker-local-sven])
     runner = Runner.new(databases: %w[schnackenburg-id-pr-14 schnackenburg-id-dev], org_repos: %w[database-pr-12 database-local-sven other], open_prs: [13])
     stale = Infra::Prune.new(@config, @root, cloudflare: cloudflare(http), github: Infra::GitHub.new(runner), runner: runner).stale
     assert_equal [["pr-12", "editor"], ["pr-14", "id"]], stale

@@ -17,6 +17,7 @@ USAGE = <<~TEXT
          bin/infra apply --env dev|production|pr-<number>|local-<name> [--root DIR] [--dry-run] [--only APP,APP]
          bin/infra destroy --env pr-<number>|local-<name> [--root DIR] [--dry-run] [--only APP,APP]
          bin/infra prune [--root DIR] [--dry-run]
+         bin/infra release editor|id
          bin/infra deploy-app
          bin/infra wrangler --app APP --env pr-<number>|local-<name> [--root DIR]
 
@@ -32,6 +33,9 @@ USAGE = <<~TEXT
     destroy   takes a short-lived environment down: its Workers, D1 databases and the clone of the data repository. Refuses dev and production;
               only names ending in the environment's name are deleted. Needs a signed-in `gh` with the scope delete_repo.
     prune     takes down every pr-<number> whose pull request is no longer open (local-<name> is never touched).
+    release   puts the branch `dev` of an app live (production): opens the pull request from `dev` into `main` (or takes the open one), waits for
+              its required checks, merges it and waits for the deploy of production. Stops at a failed check or a failed deploy and names the address.
+              Needs a signed-in `gh` with write access to the repository.
     deploy-app  makes the GitHub App the workflows deploy with (schnackenburg-deploy) through GitHub's manifest flow: opens a page, you press
               "Create GitHub App" once at GitHub; id and private key go to .secrets/ and `apply` sets them as Actions secrets of the repositories.
               Then install the app in both organizations (the links are shown).
@@ -54,7 +58,8 @@ parser = OptionParser.new do |o|
   o.on("--dry-run") { dry_run = true }
   o.on("--only LIST") { |list| only = list.split(",").map(&:strip) }
 end
-command = parser.parse(ARGV).first
+arguments = parser.parse(ARGV)
+command = arguments.first
 
 case command
 when "check"
@@ -149,6 +154,19 @@ when "apply"
       warn "stopped at #{failed.kind} #{failed.title}: #{error.message}"
       exit 1
     end
+  end
+when "release"
+  config = Infra::Config.load
+  target = arguments[1]
+  unless target && config.apps.key?(target)
+    warn "bin/infra release #{config.app_names.select { |name| config.apps[name]['dev_branch'] }.join('|')}"
+    exit 2
+  end
+  release = Infra::Release.new(config, Infra::Runner.new, progress: ->(message) { warn "  … #{message}" })
+  begin
+    puts "Production of #{target} is live: #{release.run(target)}"
+  rescue Infra::Release::Error => e
+    abort e.message
   end
 when "deploy-app"
   config = Infra::Config.load

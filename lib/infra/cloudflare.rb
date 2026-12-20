@@ -47,7 +47,19 @@ module Infra
 
     def pages_domains(project) = request("GET", "/pages/projects/#{project}/domains").map { |domain| domain["name"] }
 
+    # name => { status:, message: } of the custom domains of a project. The status is `active` when the domain is validated and has its certificate;
+    # until then (initializing, pending) the address does not answer over TLS. `message` is what Cloudflare says about the validation, if anything.
+    def pages_domain_states(project)
+      request("GET", "/pages/projects/#{project}/domains").to_h do |domain|
+        message = [domain.dig("validation_data", "error_message"), domain.dig("verification_data", "error_message")].compact.reject(&:empty?).first
+        [domain["name"], { status: domain["status"], message: message }]
+      end
+    end
+
     def add_pages_domain(project, domain) = request("POST", "/pages/projects/#{project}/domains", { name: domain })
+
+    # Taking a custom domain off a project (a domain can belong to one project of the account only).
+    def remove_pages_domain(project, domain) = request("DELETE", "/pages/projects/#{project}/domains/#{domain}")
 
     # The names of the Workers of the account, and taking one down (also when other Workers are bound to it).
     def worker_scripts = request("GET", "/workers/scripts").map { |script| script["id"] }

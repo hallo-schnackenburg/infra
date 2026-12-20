@@ -128,7 +128,7 @@ module Infra
       match && [match[1], app]
     end
 
-    # The names a template gives to pull requests: `editor-worker-%{env}` -> editor-worker-pr-12.
+    # The names a template gives to pull requests: `schnackenburg-editor-worker-%{env}` -> schnackenburg-editor-worker-pr-12.
     def pattern(template)
       return /\A\z\A/ unless template
 

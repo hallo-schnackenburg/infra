@@ -43,10 +43,10 @@ module Fixture
   end
 
   def editor_server(config)
-    text = +%(name = "editor-worker"\n\n[vars]\nALLOWED_ORIGIN = "http://localhost:5174"\n)
+    text = +%(name = "schnackenburg-editor-worker"\n\n[vars]\nALLOWED_ORIGIN = "http://localhost:5174"\n)
     config.env_names.each do |env|
       text << %(\n[env.#{env}]\nworkers_dev = false\n\n[env.#{env}.vars]\n)
-      text << %(DATA_REPO = "#{config.data_repo_slug(env)}"\nS3_BUCKET = "#{config.bucket(env)}"\nS3_ENDPOINT = "https://nbg1.your-objectstorage.com"\n)
+      text << %(GITHUB_CLIENT_ID = "Iv23licDc1FQiWBGaARJ"\nDATA_REPO = "#{config.data_repo_slug(env)}"\nS3_BUCKET = "#{config.bucket(env)}"\nS3_ENDPOINT = "https://nbg1.your-objectstorage.com"\n)
       text << %(APP_URL = "#{config.url('editor', env)}"\nALLOWED_ORIGIN = "#{config.url('editor', env)}"\n) if config.url("editor", env)
       text << %(PHOTOS_ORIGINS = "#{config.url('photos', env)}"\n)
     end
@@ -57,7 +57,7 @@ module Fixture
     text = +%(name = "schnackenburg-worker"\n\n[vars]\nALLOWED_ORIGIN = "http://localhost:5174"\n)
     config.env_names.each do |env|
       text << %(\n[env.#{env}]\nworkers_dev = false\n\n[[env.#{env}.services]]\nbinding = "ID"\nservice = "#{config.name('id', :worker, env)}"\n\n[env.#{env}.vars]\n)
-      text << %(DATA_REPO = "#{config.data_repo_slug(env)}"\nS3_BUCKET = "#{config.bucket(env)}" # the bucket\nS3_ENDPOINT = "https://nbg1.your-objectstorage.com"\n)
+      text << %(GITHUB_CLIENT_ID = "Iv23licDc1FQiWBGaARJ"\nDATA_REPO = "#{config.data_repo_slug(env)}"\nS3_BUCKET = "#{config.bucket(env)}" # the bucket\nS3_ENDPOINT = "https://nbg1.your-objectstorage.com"\n)
       text << %(ALLOWED_ORIGIN = "#{config.url('editor', env)}"\n) if config.url("editor", env)
       text << %(ID_ISSUER = "#{config.url('id', env)}"\nPHOTOS_ORIGINS = "#{config.url('photos', env)}"\n)
       text << %(SUGGEST_ORIGINS = "#{config.url('calendar', env)},#{config.url('news', env)}"\n)

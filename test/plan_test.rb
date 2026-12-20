@@ -11,8 +11,9 @@ class PlanTest < Minitest::Test
     ALL_SECRETS = %w[JWT_PRIVATE_KEY BREVO_API_KEY ANTHROPIC_API_KEY GITHUB_APP_PRIVATE_KEY GITHUB_CLIENT_SECRET SESSION_SECRET WEBHOOK_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY UPLOAD_LINK_SECRET DEV_LOGIN_PASSWORD].freeze
     attr_reader :calls
 
-    def initialize(projects = {})
+    def initialize(projects = {}, domain_states = {})
       @projects = projects
+      @domain_states = domain_states
       @calls = []
     end
 
@@ -22,7 +23,8 @@ class PlanTest < Minitest::Test
       result =
         case [method, path]
         in ["GET", %r{\A/pages/projects\?}] then @projects.keys.map { |name| { "name" => name } }
-        in ["GET", %r{\A/pages/projects/([^/]+)/domains\z}] then @projects.fetch(Regexp.last_match(1)).map { |name| { "name" => name } }
+        in ["GET", %r{\A/pages/projects/([^/]+)/domains\z}]
+          @projects.fetch(Regexp.last_match(1)).map { |name| { "name" => name }.merge(@domain_states.fetch(name, {})) }
         else {}
         end
       [200, JSON.generate(success: true, result: result)]
@@ -100,10 +102,10 @@ class PlanTest < Minitest::Test
     [domains, { "schnackenburg-id-#{env}" => UUID }]
   end
 
-  def plan(env, http: FakeHttp.new, runner: FakeRunner.new, cloudflare: true, dns: nil, s3: nil, brevo: nil, dns_visible: ->(*) { true })
+  def plan(env, http: FakeHttp.new, runner: FakeRunner.new, cloudflare: true, dns: nil, s3: nil, brevo: nil, dns_visible: ->(*) { true }, github_app: ->(*) { raise "no app asked" })
     client = Infra::Cloudflare.new(account_id: "acc", token: "t", http: http) if cloudflare
     dnsimple = Infra::DNSimple.new(account_id: "1", token: "t", zone: "schnackenburg.de", http: dns) if dns
-    Infra::Plan.new(@config, @root, env, cloudflare: client, github: Infra::GitHub.new(runner), dnsimple: dnsimple, brevo: brevo, s3: s3 || ->(settings) { FakeS3.new(settings) }, credentials: { "CLOUDFLARE_API_TOKEN" => "tok", "CLOUDFLARE_ACCOUNT_ID" => "acc", "DEPLOY_APP_ID" => "7", "DEPLOY_APP_PRIVATE_KEY" => "pem" }, runner: runner, dns_visible: dns_visible, sleeper: ->(_) {}, wait_every: 1).build
+    Infra::Plan.new(@config, @root, env, cloudflare: client, github: Infra::GitHub.new(runner), dnsimple: dnsimple, brevo: brevo, s3: s3 || ->(settings) { FakeS3.new(settings) }, credentials: { "CLOUDFLARE_API_TOKEN" => "tok", "CLOUDFLARE_ACCOUNT_ID" => "acc", "DEPLOY_APP_ID" => "7", "DEPLOY_APP_PRIVATE_KEY" => "pem" }, runner: runner, dns_visible: dns_visible, sleeper: ->(_) {}, wait_every: 1, github_app: github_app).build
   end
 
   def statuses(plan, kind) = plan.items.select { |i| i.kind == kind }.to_h { |i| [i.title, i.status] }
@@ -112,7 +114,7 @@ class PlanTest < Minitest::Test
     plan = plan("dev")
     assert_equal [:create], statuses(plan, "pages").values.uniq
     assert_equal 5, statuses(plan, "pages").size
-    refute_includes statuses(plan, "pages").keys, "editor-dev"
+    refute_includes statuses(plan, "pages").keys, "schnackenburg-editor-dev"
     assert_equal({ "id.dev.schnackenburg.de at schnackenburg-id-dev" => :create }, statuses(plan, "domain").slice("id.dev.schnackenburg.de at schnackenburg-id-dev"))
     assert_equal [:create], statuses(plan, "ruleset").values.uniq
     assert_equal({ "schnackenburg-id-dev" => :create }, statuses(plan, "d1"))
@@ -163,7 +165,7 @@ class PlanTest < Minitest::Test
     plan = plan("production")
     dns = plan.items.select { |i| i.kind == "dns" }.map(&:detail)
     assert_includes dns, "at DNSimple, zone schnackenburg.de: kalender  CNAME  schnackenburg-calendar-production.pages.dev (DNSIMPLE_ACCOUNT_ID and DNSIMPLE_API_TOKEN are not set)"
-    assert_includes dns, "at DNSimple, zone schnackenburg.de: editor  CNAME  editor-production.pages.dev (DNSIMPLE_ACCOUNT_ID and DNSIMPLE_API_TOKEN are not set)"
+    assert_includes dns, "at DNSimple, zone schnackenburg.de: editor  CNAME  schnackenburg-editor-production.pages.dev (DNSIMPLE_ACCOUNT_ID and DNSIMPLE_API_TOKEN are not set)"
     assert_includes plan.items.find { |i| i.kind == "bucket" }.detail, "schnackenburg-database-production"
   end
 
@@ -180,13 +182,25 @@ class PlanTest < Minitest::Test
     def call(method, url, _headers, body)
       @calls << [method, url.sub("https://api.dnsimple.com/v2/1/zones/schnackenburg.de", ""), body && JSON.parse(body)]
       return [201, JSON.generate(data: {})] if method == "POST"
+      return [200, JSON.generate(data: {})] if method == "PATCH"
 
       name = URI.decode_www_form_component(url[/name=([^&]*)/, 1])
       return [200, JSON.generate(data: @others.fetch(name, []).map { |r| r.merge("name" => name) }, pagination: {})] unless url.include?("type=CNAME")
 
-      data = @records.key?(name) ? [{ "name" => name, "type" => "CNAME", "content" => "#{@records[name]}." }] : []
+      data = @records.key?(name) ? [{ "id" => 77, "name" => name, "type" => "CNAME", "content" => "#{@records[name]}." }] : []
       [200, JSON.generate(data: data, pagination: {})]
     end
+  end
+
+  def test_a_cname_that_points_to_another_pages_address_is_pointed_to_the_right_one
+    dns = FakeDns.new({ "kalender.dev" => "old-calendar-name.pages.dev" })
+    plan = plan("dev", dns: dns)
+    item = plan.items.find { |i| i.title == "CNAME kalender.dev" }
+    assert_equal :sync, item.status
+    assert_includes item.detail, "points to old-calendar-name.pages.dev, will point to schnackenburg-calendar-dev.pages.dev"
+    assert_includes item.commands.first, "records/77"
+    item.action.call
+    assert_includes dns.calls, ["PATCH", "/records/77", { "content" => "schnackenburg-calendar-dev.pages.dev" }]
   end
 
   def test_a_record_of_another_type_on_the_name_is_a_conflict_left_to_a_person
@@ -381,7 +395,7 @@ class PlanTest < Minitest::Test
 
   def test_secrets_the_workers_have_are_ok
     items = plan("dev").items.select { |i| i.kind == "secret" }
-    assert_equal %w[editor-worker-dev schnackenburg-id-worker-dev schnackenburg-worker-dev].sort, items.map(&:title).sort
+    assert_equal %w[schnackenburg-editor-worker-dev schnackenburg-id-worker-dev schnackenburg-worker-dev].sort, items.map(&:title).sort
     assert(items.all? { |i| i.status == :ok })
   end
 
@@ -451,7 +465,7 @@ class PlanTest < Minitest::Test
   def test_random_secrets_are_made_kept_in_the_file_and_uploaded
     with_secret_files("dev", editor: "OTHER=1\n")
     runner = FakeRunner.new(secrets: FakeRunner::ALL_SECRETS - %w[SESSION_SECRET UPLOAD_LINK_SECRET])
-    item = plan("dev", runner: runner).items.find { |i| i.kind == "secret" && i.title == "editor-worker-dev" }
+    item = plan("dev", runner: runner).items.find { |i| i.kind == "secret" && i.title == "schnackenburg-editor-worker-dev" }
     assert_equal :create, item.status
     assert_includes item.detail, "generates SESSION_SECRET, UPLOAD_LINK_SECRET"
     item.action.call
@@ -467,7 +481,7 @@ class PlanTest < Minitest::Test
     Fixture.write(@root, "editor/worker/.secrets/dev", "OTHER=1\n")
     runner = FakeRunner.new(secrets: FakeRunner::ALL_SECRETS - %w[SESSION_SECRET UPLOAD_LINK_SECRET])
     items = plan("dev", runner: runner).items.select { |i| i.kind == "secret" && i.status == :create }
-    assert_equal %w[editor-worker-dev schnackenburg-worker-dev], items.map(&:title).sort
+    assert_equal %w[schnackenburg-editor-worker-dev schnackenburg-worker-dev], items.map(&:title).sort
     items.each { |item| item.action.call }
     editor, worker = runner.stdins.last(2).map { |text| JSON.parse(text) }
     assert_equal editor, worker
@@ -504,7 +518,7 @@ class PlanTest < Minitest::Test
   def test_a_worker_that_does_not_exist_is_deployed_once_before_its_secrets_go_in
     with_secret_files("production", editor: "ANTHROPIC_API_KEY=a\nGITHUB_CLIENT_SECRET=b\nS3_ACCESS_KEY_ID=c\nS3_SECRET_ACCESS_KEY=d\n")
     runner = FakeRunner.new(secrets_ok: false)
-    items = plan("production", runner: runner).items.select { |i| i.title == "editor-worker-production" }
+    items = plan("production", runner: runner).items.select { |i| i.title == "schnackenburg-editor-worker-production" }
     deploy = items.first
     assert_equal ["worker", :create], [deploy.kind, deploy.status]
     assert_includes deploy.detail, "npm run deploy:production"
@@ -619,6 +633,87 @@ class PlanTest < Minitest::Test
     item = app_item("dev", installations_ok: false)
     assert_equal :manual, item.status
     assert_includes item.detail, "Must be an org owner"
+  end
+
+  class FakeApp
+    attr_reader :set
+
+    def initialize(url) = @url = url
+
+    def hook_url = @url
+
+    def set_hook(url, secret) = (@set = [url, secret])
+  end
+
+  def write_worker_secrets(env, body)
+    path = File.join(@root, "editor/worker/.secrets/#{env}")
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, body)
+  end
+
+  def webhook_items(plan) = plan.items.select { |i| i.kind == "webhook" }
+
+  def test_the_webhook_of_the_editors_app_is_set_in_production_when_it_points_elsewhere
+    write_worker_secrets("production", %(GITHUB_APP_PRIVATE_KEY="-----BEGIN-----\\nabc\\n-----END-----"\nWEBHOOK_SECRET=hook-secret\n))
+    app = FakeApp.new("https://old.example/hook")
+    asked = []
+    plan = plan("production", github_app: ->(slug, client_id, key) { asked << [slug, client_id, key]; app })
+    item = webhook_items(plan).first
+    assert_equal :create, item.status
+    assert_equal [["schnackenburg-editor-production", "Iv23licDc1FQiWBGaARJ", %(-----BEGIN-----\\nabc\\n-----END-----)]], asked
+    item.action.call
+    assert_equal ["https://editor.schnackenburg.de/api/hook/github", "hook-secret"], app.set
+  end
+
+  def test_a_webhook_that_points_right_is_ok
+    write_worker_secrets("production", %(GITHUB_APP_PRIVATE_KEY="k"\nWEBHOOK_SECRET=s\n))
+    plan = plan("production", github_app: ->(*) { FakeApp.new("https://editor.schnackenburg.de/api/hook/github") })
+    assert_equal [:ok], webhook_items(plan).map(&:status)
+  end
+
+  def test_without_the_key_the_webhook_is_left_to_the_person_and_dev_has_none
+    write_worker_secrets("production", "WEBHOOK_SECRET=s\n")
+    item = webhook_items(plan("production")).first
+    assert_equal :manual, item.status
+    assert_includes item.detail, "GITHUB_APP_PRIVATE_KEY and WEBHOOK_SECRET are needed"
+    assert_empty webhook_items(plan("dev"))
+  end
+
+  def test_a_failing_github_app_call_is_left_to_the_person
+    write_worker_secrets("production", %(GITHUB_APP_PRIVATE_KEY="k"\nWEBHOOK_SECRET=s\n))
+    plan = plan("production", github_app: ->(*) { raise Infra::GitHubApp::Error, "GET /app/hook/config failed (401) Bad credentials" })
+    assert_equal [:manual], webhook_items(plan).map(&:status)
+    assert_includes webhook_items(plan).first.detail, "Bad credentials"
+  end
+
+  def test_a_domain_that_cloudflare_has_not_validated_is_waited_for_and_one_in_error_is_left_to_the_person
+    domains, = everything("dev")
+    host = domains.values.flatten.first
+    pending = FakeHttp.new(domains, host => { "status" => "pending", "validation_data" => { "status" => "pending", "error_message" => "" } })
+    item = plan("dev", http: pending).items.find { |i| i.kind == "domain" && i.title.start_with?(host) }
+    assert_equal :wait, item.status
+    assert_includes item.detail, "Cloudflare says pending"
+    assert_includes item.detail, "no certificate yet"
+    assert_includes item.ready.call, "still pending"
+    broken = FakeHttp.new(domains, host => { "status" => "error", "validation_data" => { "error_message" => "CNAME record not set" } })
+    item = plan("dev", http: broken).items.find { |i| i.kind == "domain" && i.title.start_with?(host) }
+    assert_equal :manual, item.status
+    assert_includes item.detail, "error: CNAME record not set"
+    active = FakeHttp.new(domains, host => { "status" => "active" })
+    assert_equal :ok, plan("dev", http: active).items.find { |i| i.kind == "domain" && i.title.start_with?(host) }.status
+  end
+
+  def test_a_domain_held_by_an_old_project_that_is_not_in_infra_yaml_is_moved
+    domains, = everything("production")
+    project = "schnackenburg-editor-production"
+    host = domains.fetch(project).first
+    domains[project] = []
+    http = FakeHttp.new(domains.merge("editor-production" => [host]))
+    item = plan("production", http: http).items.find { |i| i.kind == "domain" && i.title == "#{host} at #{project}" }
+    assert_equal :create, item.status
+    assert_includes item.detail, "moved from editor-production"
+    item.action.call
+    assert_equal [["DELETE", "/pages/projects/editor-production/domains/#{host}"], ["POST", "/pages/projects/#{project}/domains"]], http.calls.last(2).map { |c| c[0, 2] }
   end
 
   def test_rulesets_are_looked_at_once_not_per_environment

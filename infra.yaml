@@ -52,11 +52,11 @@ apps:
     repo: editor
     required_check: test
     dev_branch: true
-    worker: editor-worker-%{env}
+    worker: schnackenburg-editor-worker-%{env}
     worker_dir: server
     secrets: [ANTHROPIC_API_KEY, GITHUB_CLIENT_SECRET, SESSION_SECRET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, UPLOAD_LINK_SECRET]
     generated_secrets: [SESSION_SECRET, UPLOAD_LINK_SECRET]   # the same value in every app that has them: see `worker`
-    pages: editor-%{env}
+    pages: schnackenburg-editor-%{env}
     host: editor
     hosts_in: [production]
   worker:   # the central Worker: what every component asks for and is told (pictures API, suggestions, webhook, hub); lives in the repository of the editor
