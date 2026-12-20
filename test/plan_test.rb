@@ -117,7 +117,7 @@ class PlanTest < Minitest::Test
   def plan(env, http: FakeHttp.new, runner: FakeRunner.new, cloudflare: true, dns: nil, s3: nil, brevo: nil, dns_visible: ->(*) { true }, github_app: ->(*) { raise "no app asked" })
     client = Infra::Cloudflare.new(account_id: "acc", token: "t", http: http) if cloudflare
     dnsimple = Infra::DNSimple.new(account_id: "1", token: "t", zone: "schnackenburg.de", http: dns) if dns
-    Infra::Plan.new(@config, @root, env, cloudflare: client, github: Infra::GitHub.new(runner), dnsimple: dnsimple, brevo: brevo, s3: s3 || ->(settings) { FakeS3.new(settings) }, credentials: { "CLOUDFLARE_API_TOKEN" => "tok", "CLOUDFLARE_ACCOUNT_ID" => "acc", "DEPLOY_APP_ID" => "7", "DEPLOY_APP_PRIVATE_KEY" => "pem" }, runner: runner, dns_visible: dns_visible, sleeper: ->(_) {}, wait_every: 1, github_app: github_app).build
+    Infra::Plan.new(@config, @root, env, cloudflare: client, github: Infra::GitHub.new(runner), dnsimple: dnsimple, brevo: brevo, s3: s3 || ->(settings) { FakeS3.new(settings) }, credentials: { "CLOUDFLARE_API_TOKEN" => "tok", "CLOUDFLARE_ACCOUNT_ID" => "acc", "DEPLOY_APP_ID" => "7", "DEPLOY_APP_PRIVATE_KEY" => "pem" }, runner: runner, dns_visible: dns_visible, sleeper: ->(_) {}, wait_every: 1, github_app: github_app, steps: Infra::Steps.new(@shown = StringIO.new, tty: false)).build
   end
 
   def statuses(plan, kind) = plan.items.select { |i| i.kind == kind }.to_h { |i| [i.title, i.status] }
@@ -387,6 +387,7 @@ class PlanTest < Minitest::Test
     done, failed, = plan.apply(waiting: ->(awaited, _) { seen << awaited.keys.map(&:title) })
     assert_nil failed
     assert_equal [%w[one], %w[one]], seen
+    assert_equal ["… x one", "✓ x one is in place"], @shown.string.lines.map(&:chomp).grep(/ x one/)
     assert_equal %w[one two], done.map(&:title).select { |t| %w[one two].include?(t) }.sort
 
     plan.items << Infra::Plan::Item.new(kind: "z", status: :wait, title: "boom", commands: [], ready: -> { raise "broken" })

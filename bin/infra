@@ -96,22 +96,30 @@ when "apply"
     exit 2
   end
   runner = Infra::Runner.new
+  steps = Infra::Steps.new
   plan = Infra::Plan.new(config, root, env, cloudflare: Infra::Cloudflare.from_env, github: Infra::GitHub.new(runner, tokens: sandbox_tokens(config)),
                          dnsimple: Infra::DNSimple.from_env(config.zone), brevo: Infra::Brevo.from_env, runner: runner,
-                         progress: ->(message) { warn "  … #{message}" }, only: only)
-  warn "Looking at #{env} …"
+                         steps: steps, only: only)
+  steps.title(env)
   begin
     plan.build
   rescue Infra::Cloudflare::Error, Infra::DNSimple::Error, Infra::S3::Error, Infra::Brevo::Error => e
-    warn "Error: #{e.message}"
+    warn "\nError: #{e.message}"
     exit 1
+  rescue Interrupt
+    steps.stop
+    warn "\nstopped by you; nothing was changed"
+    exit 130
   end
   warn ""
   mark = { ok: "ok    ", create: "CREATE", sync: "WRITE ", wait: "WAIT  ", later: "LATER ", manual: "MANUAL" }
-  plan.items.each { |item| puts "#{mark.fetch(item.status)} #{item.kind.ljust(7)} #{item.title}" }
+  # In a terminal the lines of the groups have said how much is there: only what is not is listed.
+  shown = steps.tty? && $stdout.tty? ? plan.items.reject { |item| item.status == :ok } : plan.items
+  shown.each { |item| puts "#{mark.fetch(item.status)} #{item.kind.ljust(7)} #{item.title}" }
   todo = plan.items.select { |item| item.status == :manual }
   later = plan.items.count { |item| item.status == :later }
-  puts "\n#{plan.items.count { |item| item.status == :ok }} ok, #{plan.pending.size} for apply, #{todo.size} by hand#{", #{later} after the deploy" if later.positive?}."
+  puts unless shown.empty?
+  puts "#{plan.items.count { |item| item.status == :ok }} ok, #{plan.pending.size} for apply, #{todo.size} by hand#{", #{later} after the deploy" if later.positive?}."
   if dry_run
     if !plan.pending.empty?
       puts "Run without --dry-run to do the CREATE and WRITE lines and wait for the WAIT lines: bin/infra apply --env #{env}"
@@ -135,17 +143,15 @@ when "apply"
   end
   if !dry_run && !plan.pending.empty?
     begin
-      done, failed, error = plan.apply(before: ->(item) { warn "  … #{item.kind} #{item.title}" },
-                                       waiting: lambda { |awaited, every|
-                                         awaited.each { |item, reason| warn "  … waiting for #{item.kind} #{item.title}: #{reason}" }
-                                         warn "  … checking again in #{every} s (Ctrl-C stops; apply can be run again at any time)"
-                                       })
+      warn ""
+      _done, failed, error = plan.apply
     rescue Interrupt
+      steps.stop
       warn "\nstopped by you; run apply again to go on where things stand"
       exit 130
     end
-    done.each { |item| puts "done: #{item.kind} #{item.title}" }
     unless plan.failures.empty?
+      warn ""
       plan.failures.each { |item, e| warn "failed: #{item.kind} #{item.title}: #{e.message}" }
       plan.skipped.each { |item| warn "not done (an earlier step of its group or one it waits for failed): #{item.kind} #{item.title}" }
       exit 1
@@ -162,11 +168,15 @@ when "release"
     warn "bin/infra release #{config.app_names.select { |name| config.apps[name]['dev_branch'] }.join('|')}"
     exit 2
   end
-  release = Infra::Release.new(config, Infra::Runner.new, progress: ->(message) { warn "  … #{message}" })
+  release = Infra::Release.new(config, Infra::Runner.new, steps: Infra::Steps.new)
   begin
-    puts "Production of #{target} is live: #{release.run(target)}"
+    url = release.run(target)
+    $stderr.print "\n"
+    puts url
   rescue Infra::Release::Error => e
-    abort e.message
+    abort "\n#{e.message}"
+  rescue Interrupt
+    abort "\nstopped by you; run release again to go on where things stand"
   end
 when "deploy-app"
   config = Infra::Config.load

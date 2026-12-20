@@ -16,7 +16,7 @@ Change a name in `infra.yaml` first, then `bin/infra generate`, then `bin/infra 
 
 The things it looks at and makes are in groups (Pages, D1, rulesets, DNS, bucket, GitHub Apps, secrets, mail). The groups run at the same time, at most 6; one that waits for another (DNS after Pages) waits. Inside a group the steps go one after the other. A failure stops only its group and what waits for it; the others go on, and all failures are printed at the end. Secrets named in `generated_secrets` of an app (plain random values) are made, written to `.secrets/<env>` and uploaded when missing.
 
-`apply` prints one line per thing: `ok` (it is there), `CREATE` (apply makes it), `WRITE` (apply writes a file), `MANUAL` (only a person can do it,
+In a terminal `apply` shows one line per group while it works and then lists only what is not `ok`; in a log or a pipe it prints one line per thing: `ok` (it is there), `CREATE` (apply makes it), `WRITE` (apply writes a file), `MANUAL` (only a person can do it,
 with the exact values).
 
 | What | How | Needs |

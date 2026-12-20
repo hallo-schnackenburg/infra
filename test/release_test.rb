@@ -32,8 +32,8 @@ class ReleaseTest < Minitest::Test
   def release(rules, timeout: 1200)
     @runner = Scripted.new(rules)
     @sleeps = []
-    @said = []
-    Infra::Release.new(Infra::Config.load, @runner, progress: ->(m) { @said << m }, sleeper: ->(s) { @sleeps << s }, poll: 10, timeout: timeout)
+    @said = StringIO.new
+    Infra::Release.new(Infra::Config.load, @runner, steps: Infra::Steps.new(@said, tty: false), sleeper: ->(s) { @sleeps << s }, poll: 10, timeout: timeout)
   end
 
   PASSED = [{ "name" => "test", "bucket" => "pass" }, { "name" => "from-dev", "bucket" => "pass" }].freeze
@@ -56,6 +56,8 @@ class ReleaseTest < Minitest::Test
     assert_includes create, "- first change\n- second change"
     assert_includes @runner.calls, ["gh", "pr", "merge", "7", "--repo", "hallo-schnackenburg/editor", "--merge"]
     assert_includes @runner.calls.flatten, "--commit"
+    assert_equal ["hallo-schnackenburg/editor", "… Pull request from dev into main", "✓ Pull request #7 (2 commits)", "… Checks: test, from-dev", "✓ Checks: test, from-dev",
+                  "… Merge into main", "✓ Merged into main", "… Deploy of production", "✓ Production is live"], @said.string.lines.map(&:chomp).reject(&:empty?)
     assert_equal [10, 10], @sleeps # once for the pending check, once for the running deploy
   end
 
@@ -77,6 +79,7 @@ class ReleaseTest < Minitest::Test
     error = assert_raises(Infra::Release::Error) { release(rules).run("editor") }
     assert_includes error.message, "the check test failed"
     assert_includes error.message, "pull/9/checks"
+    assert_includes @said.string, "✗ Checks: test, from-dev"
     refute(@runner.calls.any? { |c| c[1..2] == %w[pr merge] })
   end
 

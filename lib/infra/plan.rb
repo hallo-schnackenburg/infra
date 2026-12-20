@@ -3,6 +3,7 @@
 require "json"
 require "securerandom"
 require "resolv"
+require "stringio"
 
 module Infra
   # What exists at Cloudflare and GitHub against what infra.yaml demands, for one environment: a list of Items, each `ok` (there), `create` (will be
@@ -28,6 +29,9 @@ module Infra
       [:mail, %i[mail_domain], []],
       [:data_repo, %i[data_repo_clone], []]
     ].freeze
+    # What the line of a group is called while apply looks at it.
+    LABELS = { pages: "Pages", d1: "D1", rulesets: "Rulesets", repo_secrets: "Actions secrets", dns: "DNS", bucket: "Bucket", github_app: "GitHub App",
+               github_apps: "Other GitHub Apps", secrets: "Worker secrets", mail: "Mail", data_repo: "Data repository" }.freeze
     # What a short-lived environment (pr-<n>, local-<name>) has of its own; the rest of the list belongs to dev and production.
     EPHEMERAL_GROUPS = %i[d1 secrets data_repo].freeze
     # What belongs to no app: left out when only some apps are asked for.
@@ -41,7 +45,7 @@ module Infra
       ENV.to_h.merge(DeployApp.credentials(File.join(ROOT, ".secrets")))
     end
 
-    def initialize(config, root, env, cloudflare: nil, github: nil, dnsimple: nil, brevo: nil, s3: ->(settings) { S3.new(**settings) }, runner: Runner.new, progress: ->(_message) {},
+    def initialize(config, root, env, cloudflare: nil, github: nil, dnsimple: nil, brevo: nil, s3: ->(settings) { S3.new(**settings) }, runner: Runner.new, steps: Steps.new(StringIO.new),
                    dns_visible: Plan.public_dns, sleeper: ->(seconds) { sleep(seconds) }, wait_every: 15, only: nil, jobs: 6, credentials: Plan.credentials,
                    github_app: ->(slug, client_id, private_key) { GitHubApp.new(slug: slug, client_id: client_id, private_key: private_key) })
       @config = config
@@ -52,7 +56,7 @@ module Infra
       @dnsimple = dnsimple
       @brevo = brevo
       @s3 = s3
-      @progress = progress
+      @steps = steps # shows what goes on
       @runner = runner
       @dns_visible = dns_visible
       @sleeper = sleeper
@@ -104,9 +108,12 @@ module Infra
             end
             Thread.current[:group] = name
             Thread.current[:items] = []
+            Thread.current[:line] = line = @steps.start(LABELS.fetch(name))
             begin
               methods.each { |method| send(method) }
+              summary(line, Thread.current[:items])
             rescue StandardError => e
+              line.failed
               @lock.synchronize { errors[name] = e }
             end
             @lock.synchronize { found[name] = Thread.current[:items] }
@@ -125,9 +132,8 @@ module Infra
 
     # Runs the actions, the groups at the same time (a group waits for the groups it names, and is skipped when one of them failed), the items of a
     # group one after the other; a failure stops only its own group and what waits for it. Then waits for the `ready` checks of all items, together.
-    # `before` is called with each item before its action; `waiting` with the items still awaited and their sentences, once per round (it says what
-    # is checked next and when). Returns [done, the first item that failed, its error]; `failures` and `skipped` hold all of them.
-    def apply(before: ->(_item) {}, waiting: ->(_awaited, _every) {})
+    # `waiting` is called with the items still awaited and their sentences, once per round. Returns [done, the first item that failed, its error]; `failures` and `skipped` hold all of them.
+    def apply(waiting: ->(_awaited, _every) {})
       done = []
       @failures = []
       @skipped = []
@@ -152,8 +158,10 @@ module Infra
           tokens.pop
           begin
             by_group.fetch(name).each_with_index do |item, index|
-              @lock.synchronize { before.call(item) }
-              item.action.call
+              @steps.step("#{item.kind} #{item.title}") do
+                item.action.call
+                nil
+              end
               @lock.synchronize { done << item }
             rescue StandardError => e
               @lock.synchronize do
@@ -177,23 +185,39 @@ module Infra
 
       open = pending.select(&:ready)
       current = nil
+      lines = {}
       until open.empty?
         awaited = open.to_h { |item| [(current = item), item.ready.call] }.compact
         open -= (open - awaited.keys)
+        (lines.keys - open).each { |item| lines.delete(item).done("#{item.kind} #{item.title} is in place") }
         break if open.empty?
 
+        @steps.note("Waiting; checked every #{@wait_every} s. Ctrl-C stops, apply can be run again at any time.") if lines.empty?
+        awaited.each { |item, reason| (lines[item] ||= @steps.start("#{item.kind} #{item.title}")).detail = reason }
         waiting.call(awaited, @wait_every)
         @sleeper.call(@wait_every)
       end
       done.concat(pending.select { |item| item.ready && !item.action })
       [done, nil, nil]
     rescue StandardError => e
+      @steps.stop
       [done, current, e]
     end
 
     private
 
-    def say(message) = @lock.synchronize { @progress.call(message) }
+    # What the group does at the moment, next to its name.
+    def say(message) = Thread.current[:line]&.detail = message
+
+    # The final line of a group that was looked at: how many things are there and how many are not.
+    def summary(line, items)
+      return line.discard if items.empty?
+
+      count = ->(*statuses) { items.count { |item| statuses.include?(item.status) } }
+      parts = { "ok" => count.(:ok), "for apply" => count.(:create, :sync, :wait), "by hand" => count.(:manual), "after the deploy" => count.(:later) }
+      line.done(line.text.ljust(LABELS.values.map(&:size).max), detail: parts.filter_map { |name, n| "#{n} #{name}" if n.positive? }.join(", "),
+                                                               mark: parts["ok"] == items.size ? :ok : :todo)
+    end
 
     # `commands` are the lines a person can run instead of apply (in `dir`, relative to the folder of the repositories, if given).
     def add(kind, status, title, detail = nil, commands: [], dir: nil, ready: nil, &action)
