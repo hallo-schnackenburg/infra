@@ -206,7 +206,7 @@ module Infra
       @only ? @config.app_names & @only : @config.app_names
     end
 
-    # An app with `hosts_in` exists only in those environments (the editor of dev is local: no Pages project).
+    # An app with `hosts_in` exists only in those environments.
     def pages_apps
       scoped_apps.select do |app|
         limit = @config.apps.fetch(app)["hosts_in"]
@@ -821,6 +821,8 @@ module Infra
     end
 
     def github_app_webhook
+      return unless @env == "production"
+
       base = @config.url("editor", @env) or return
       slug = @config.github_app(@env)
       expected = "#{base}/api/hook/github"
@@ -854,7 +856,7 @@ module Infra
     def app_to_do(reason)
       slug = @config.github_app(@env)
       base = @config.url("editor", @env) || "http://localhost:5174"
-      hook = @config.url("editor", @env) ? "#{base}/api/hook/github" : "a tunnel to the central Worker (smee.io, port 8789), path /hook/github"
+      hook = @env == "production" ? "#{base}/api/hook/github" : "a tunnel to the central Worker (smee.io, port 8789), path /hook/github"
       detail = <<~TEXT.chomp
         #{reason}
         Open https://github.com/apps/#{slug} (settings of the app in #{@config.org}) and set:

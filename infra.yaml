@@ -36,7 +36,7 @@ environments:
 #                  several apps have (SESSION_SECRET, UPLOAD_LINK_SECRET of the two Workers of the editor) gets the same value in all of them
 # worker_dir  where the Worker's wrangler.toml and .secrets/<env> are, from the app's folder
 # secrets  the secrets the Worker needs (names only; the values are in <worker_dir>/.secrets/<env>); `secrets_in` limits one to some environments
-# host     where it is reached (without the domain); `hosts_in` limits it to some environments (the editor of dev is local)
+# host     where it is reached (without the domain); `hosts_in` limits it to some environments
 apps:
   id:
     repo: id
@@ -58,7 +58,6 @@ apps:
     generated_secrets: [SESSION_SECRET, UPLOAD_LINK_SECRET]   # the same value in every app that has them: see `worker`
     pages: schnackenburg-editor-%{env}
     host: editor
-    hosts_in: [production]
   worker:   # the central Worker: what every component asks for and is told (pictures API, suggestions, webhook, hub); lives in the repository of the editor
     repo: editor
     worker: schnackenburg-worker-%{env}

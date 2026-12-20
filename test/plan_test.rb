@@ -113,8 +113,8 @@ class PlanTest < Minitest::Test
   def test_everything_missing_is_planned_as_create
     plan = plan("dev")
     assert_equal [:create], statuses(plan, "pages").values.uniq
-    assert_equal 5, statuses(plan, "pages").size
-    refute_includes statuses(plan, "pages").keys, "schnackenburg-editor-dev"
+    assert_equal 6, statuses(plan, "pages").size
+    assert_includes statuses(plan, "pages").keys, "schnackenburg-editor-dev"
     assert_equal({ "id.dev.schnackenburg.de at schnackenburg-id-dev" => :create }, statuses(plan, "domain").slice("id.dev.schnackenburg.de at schnackenburg-id-dev"))
     assert_equal [:create], statuses(plan, "ruleset").values.uniq
     assert_equal({ "schnackenburg-id-dev" => :create }, statuses(plan, "d1"))
@@ -551,7 +551,7 @@ class PlanTest < Minitest::Test
     assert_equal :create, statuses(plan, "bucket")["schnackenburg-database-dev"]
     assert_equal({ endpoint: "https://nbg1.your-objectstorage.com", bucket: "schnackenburg-database-dev", access_key_id: "abc", secret_access_key: "def" }, made.settings)
     plan.items.find { |i| i.kind == "bucket" }.action.call
-    assert_equal [[:create_bucket], [:put_cors, ["https://fotos.dev.schnackenburg.de"]]], made.calls.map { |c| c.first(2) }.map { |c| c.size == 1 ? c : [c[0], c[1]] }
+    assert_equal [[:create_bucket], [:put_cors, ["https://editor.dev.schnackenburg.de", "https://fotos.dev.schnackenburg.de"]]], made.calls.map { |c| c.first(2) }.map { |c| c.size == 1 ? c : [c[0], c[1]] }
   end
 
   def test_an_existing_bucket_only_gets_its_cors_rules
@@ -610,7 +610,7 @@ class PlanTest < Minitest::Test
     assert_includes item.detail, "schnackenburg-editor-production is not installed"
     assert_includes item.detail, "Callback URL   https://editor.schnackenburg.de/api/auth/callback"
     assert_includes item.detail, "Webhook URL    https://editor.schnackenburg.de/api/hook/github"
-    assert_includes app_item("dev").detail, "Callback URL   http://localhost:5174/api/auth/callback"
+    assert_includes app_item("dev").detail, "Callback URL   https://editor.dev.schnackenburg.de/api/auth/callback"
   end
 
   def test_an_installed_app_with_the_needed_permissions_and_events_is_ok

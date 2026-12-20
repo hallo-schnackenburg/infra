@@ -72,8 +72,8 @@ class CheckTest < Minitest::Test
     assert_equal ["website/.github/workflows/build.yml"], check.findings.map(&:file)
   end
 
-  def test_the_editor_has_no_host_in_dev
-    assert_nil @config.host("editor", "dev")
+  def test_the_editor_has_a_host_in_every_environment
+    assert_equal "editor.dev.schnackenburg.de", @config.host("editor", "dev")
     assert_equal "editor.schnackenburg.de", @config.host("editor", "production")
   end
 end
