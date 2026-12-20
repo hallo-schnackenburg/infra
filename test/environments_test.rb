@@ -97,7 +97,7 @@ class EnvironmentsTest < Minitest::Test
     runner = Runner.new
     plan = Infra::Plan.new(@config, @root, "pr-12", cloudflare: cloudflare(Http.new), github: Infra::GitHub.new(runner), runner: runner, only: nil).build
     kinds = plan.items.map(&:kind).uniq
-    assert_empty kinds & %w[pages domain dns ruleset bucket mail app]
+    assert_empty kinds & %w[pages domain dns ruleset branch bucket mail app]
     assert_includes kinds, "d1"
     assert_includes kinds, "data"
     assert_equal "create", plan.items.find { |i| i.kind == "data" }.status.to_s

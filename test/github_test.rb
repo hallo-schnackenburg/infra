@@ -24,6 +24,43 @@ class GitHubTest < Minitest::Test
   end
 end
 
+class GitHubBranchTest < Minitest::Test
+  Result = Infra::Runner::Result
+
+  class Scripted
+    attr_reader :calls
+
+    def initialize(*results)
+      @results = results
+      @calls = []
+    end
+
+    def run(*command, **_options)
+      @calls << command
+      @results.shift
+    end
+  end
+
+  def test_a_ruleset_is_about_the_default_branch_or_the_one_named
+    assert_equal ["~DEFAULT_BRANCH"], Infra::GitHub.ruleset("a", "test")[:conditions][:ref_name][:include]
+    assert_equal ["refs/heads/dev"], Infra::GitHub.ruleset("a", "test", ref: "refs/heads/dev")[:conditions][:ref_name][:include]
+  end
+
+  def test_a_branch_that_is_not_found_does_not_exist_but_other_errors_are_raised
+    assert Infra::GitHub.new(Scripted.new(Result.new(out: "dev\n", err: "", ok: true))).branch_exists?("o/r", "dev")
+    refute Infra::GitHub.new(Scripted.new(Result.new(out: "", err: "gh: Not Found (HTTP 404)", ok: false))).branch_exists?("o/r", "dev")
+    error = assert_raises(Infra::GitHub::Error) { Infra::GitHub.new(Scripted.new(Result.new(out: "", err: "gh: Bad credentials (HTTP 401)", ok: false))).branch_exists?("o/r", "dev") }
+    assert_includes error.message, "Bad credentials"
+  end
+
+  def test_a_branch_is_made_at_the_tip_of_main
+    runner = Scripted.new(Result.new(out: "abc\n", err: "", ok: true), Result.new(out: "{}", err: "", ok: true))
+    Infra::GitHub.new(runner).create_branch("o/r", "dev")
+    assert_equal ["gh", "api", "repos/o/r/git/ref/heads/main", "--jq", ".object.sha"], runner.calls[0]
+    assert_equal ["gh", "api", "-X", "POST", "repos/o/r/git/refs", "-f", "ref=refs/heads/dev", "-f", "sha=abc"], runner.calls[1]
+  end
+end
+
 class GitHubCloneTest < Minitest::Test
   Result = Infra::Runner::Result
 

@@ -109,18 +109,36 @@ module Infra
     end
 
     # `main` of the repository requires the check `check`; people with the admin role may push to it without (a direct push, as it is done now).
-    def self.ruleset(name, check)
+    # `ref` is the branch the ruleset is about: the default branch, or a name like refs/heads/dev.
+    def self.ruleset(name, check, ref: "~DEFAULT_BRANCH")
       {
         name: name, target: "branch", enforcement: "active",
-        conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
+        conditions: { ref_name: { include: [ref], exclude: [] } },
         bypass_actors: [{ actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always" }],
         rules: [{ type: "required_status_checks", parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: check }] } }]
       }
     end
 
-    def create_required_check(repo, name, check)
-      result = @runner.run("gh", "api", "-X", "POST", "repos/#{repo}/rulesets", "--input", "-", stdin: JSON.generate(self.class.ruleset(name, check)))
+    def create_required_check(repo, name, check, ref: "~DEFAULT_BRANCH")
+      result = @runner.run("gh", "api", "-X", "POST", "repos/#{repo}/rulesets", "--input", "-", stdin: JSON.generate(self.class.ruleset(name, check, ref: ref)))
       raise Error, "gh api -X POST repos/#{repo}/rulesets: #{(result.err + result.out).strip}" unless result.ok
+    end
+
+    def branch_exists?(repo, branch)
+      result = @runner.run("gh", "api", "repos/#{repo}/branches/#{branch}", "--jq", ".name")
+      return true if result.ok
+      return false if result.err.include?("404") || result.err.include?("Not Found")
+
+      raise Error, "gh api repos/#{repo}/branches/#{branch}: #{result.err.strip}"
+    end
+
+    # Makes the branch `branch` from the tip of `from`.
+    def create_branch(repo, branch, from: "main")
+      sha = @runner.run("gh", "api", "repos/#{repo}/git/ref/heads/#{from}", "--jq", ".object.sha")
+      raise Error, "gh api repos/#{repo}/git/ref/heads/#{from}: #{sha.err.strip}" unless sha.ok
+
+      result = @runner.run("gh", "api", "-X", "POST", "repos/#{repo}/git/refs", "-f", "ref=refs/heads/#{branch}", "-f", "sha=#{sha.out.strip}")
+      raise Error, "gh api -X POST repos/#{repo}/git/refs: #{(result.err + result.out).strip}" unless result.ok
     end
 
     private

@@ -34,7 +34,7 @@ class PlanTest < Minitest::Test
     ALL_SECRETS = %w[JWT_PRIVATE_KEY BREVO_API_KEY ANTHROPIC_API_KEY GITHUB_APP_PRIVATE_KEY GITHUB_CLIENT_SECRET SESSION_SECRET WEBHOOK_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY UPLOAD_LINK_SECRET DEV_LOGIN_PASSWORD].freeze
     attr_reader :calls, :stdins, :secret_sets
 
-    def initialize(databases: [], create_out: "created #{UUID}\n", rulesets: {}, installations: [], installations_ok: true, secrets: ALL_SECRETS, secrets_ok: true, bulk_ok: true, app_repos: nil, repo_secrets: {})
+    def initialize(databases: [], create_out: "created #{UUID}\n", rulesets: {}, branches: [], installations: [], installations_ok: true, secrets: ALL_SECRETS, secrets_ok: true, bulk_ok: true, app_repos: nil, repo_secrets: {})
       @app_repos = app_repos
       @repo_secrets = repo_secrets
       @secret_sets = []
@@ -44,6 +44,7 @@ class PlanTest < Minitest::Test
       @databases = databases
       @create_out = create_out
       @rulesets = rulesets
+      @branches = branches
       @installations = installations
       @installations_ok = installations_ok
       @calls = []
@@ -55,6 +56,7 @@ class PlanTest < Minitest::Test
       case command
       in ["npx", "wrangler", "secret", "list", "--format", "json", "--env", _]
         Result.new(out: JSON.generate(@secrets.map { |name| { "name" => name, "type" => "secret_text" } }), err: @secrets_ok ? "" : "Worker not found\nmore", ok: @secrets_ok)
+      in ["npm", "install", *] then Result.new(out: "", err: "", ok: true)
       in ["npm", "run", /\Adeploy:/]
         Result.new(out: "", err: "", ok: true)
       in ["npx", "wrangler", "secret", "bulk", "--env", _]
@@ -73,6 +75,10 @@ class PlanTest < Minitest::Test
         @secret_sets << [repo, name]
         Result.new(out: "", err: "", ok: true)
       in ["gh", "api", "-X", "PUT", _] then Result.new(out: "", err: "", ok: true)
+      in ["gh", "api", %r{\Arepos/(.+)/branches/(.+)\z}, "--jq", ".name"]
+        there = @branches.include?("#{$1}:#{$2}")
+        Result.new(out: there ? "#{$2}\n" : "", err: there ? "" : "gh: Not Found (HTTP 404)", ok: there)
+      in ["gh", "api", %r{\Arepos/.+/git/ref/heads/main\z}, "--jq", ".object.sha"] then Result.new(out: "abc123\n", err: "", ok: true)
       in ["gh", "api", repo_path, "--jq", _] then Result.new(out: @rulesets.fetch(repo_path[%r{repos/(.+)/rulesets}, 1], []).join("\n"), err: "", ok: true)
       in ["gh", "api", "-X", "POST", *] then Result.new(out: "{}", err: "", ok: true)
       end
@@ -114,9 +120,10 @@ class PlanTest < Minitest::Test
 
   def test_what_is_there_is_ok_and_a_wrong_database_id_is_synced
     domains, = everything("dev")
-    runner = FakeRunner.new(databases: [{ "uuid" => UUID, "name" => "schnackenburg-id-dev" }], rulesets: @config.app_names.to_h { |a| ["hallo-schnackenburg/#{a}", ["main requires test"]] })
+    all_rulesets = @config.app_names.to_h { |a| ["hallo-schnackenburg/#{a}", ["main requires test", "dev requires test", "main requires from-dev"]] }
+    runner = FakeRunner.new(databases: [{ "uuid" => UUID, "name" => "schnackenburg-id-dev" }], rulesets: all_rulesets, branches: %w[hallo-schnackenburg/id:dev hallo-schnackenburg/editor:dev])
     plan = plan("dev", http: FakeHttp.new(domains), runner: runner)
-    assert_equal [:ok], (statuses(plan, "pages").values + statuses(plan, "domain").values + statuses(plan, "ruleset").values).uniq - []
+    assert_equal [:ok], (statuses(plan, "pages").values + statuses(plan, "domain").values + statuses(plan, "ruleset").values + statuses(plan, "branch").values).uniq - []
     assert_equal({ "schnackenburg-id-dev" => :sync }, statuses(plan, "d1"))
   end
 
@@ -503,6 +510,7 @@ class PlanTest < Minitest::Test
     assert_includes deploy.detail, "npm run deploy:production"
     assert_equal :create, items.last.status
     deploy.action.call
+    assert_includes runner.calls, %w[npm install --no-audit --no-fund]
     assert_includes runner.calls, %w[npm run deploy:production]
   end
 
@@ -615,6 +623,33 @@ class PlanTest < Minitest::Test
 
   def test_rulesets_are_looked_at_once_not_per_environment
     assert_empty statuses(plan("production"), "ruleset")
+    assert_empty statuses(plan("production"), "branch")
+  end
+
+  def test_the_repositories_that_release_through_dev_get_the_branch_and_two_more_rulesets
+    plan = plan("dev")
+    assert_equal({ "hallo-schnackenburg/id: dev" => :create, "hallo-schnackenburg/editor: dev" => :create }, statuses(plan, "branch"))
+    rulesets = statuses(plan, "ruleset").keys
+    %w[id editor].each do |repo|
+      assert_includes rulesets, "hallo-schnackenburg/#{repo}: main requires test"
+      assert_includes rulesets, "hallo-schnackenburg/#{repo}: dev requires test"
+      assert_includes rulesets, "hallo-schnackenburg/#{repo}: main requires from-dev"
+    end
+    refute(rulesets.any? { |title| title.include?("news: dev") || title.include?("news: main requires from-dev") })
+    commands = plan.items.flat_map(&:commands)
+    assert_includes commands, "gh api -X POST repos/hallo-schnackenburg/editor/git/refs -f ref=refs/heads/dev -f sha=$(gh api repos/hallo-schnackenburg/editor/git/ref/heads/main --jq .object.sha)"
+    dev = commands.find { |c| c.start_with?("gh api -X POST repos/hallo-schnackenburg/editor/rulesets") && c.include?("refs/heads/dev") }
+    assert_includes dev, %("context": "test")
+    from_dev = commands.find { |c| c.start_with?("gh api -X POST repos/hallo-schnackenburg/id/rulesets") && c.include?(%("context": "from-dev")) }
+    assert_includes from_dev, "~DEFAULT_BRANCH"
+  end
+
+  def test_the_branch_dev_is_made_from_main_when_it_is_missing
+    runner = FakeRunner.new(branches: %w[hallo-schnackenburg/id:dev])
+    plan = plan("dev", runner: runner)
+    assert_equal({ "hallo-schnackenburg/id: dev" => :ok, "hallo-schnackenburg/editor: dev" => :create }, statuses(plan, "branch"))
+    plan.items.find { |i| i.kind == "branch" && i.status == :create }.action.call
+    assert_includes runner.calls, ["gh", "api", "-X", "POST", "repos/hallo-schnackenburg/editor/git/refs", "-f", "ref=refs/heads/dev", "-f", "sha=abc123"]
   end
 
   def test_cloudflare_errors_are_raised_with_the_message

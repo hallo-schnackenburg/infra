@@ -318,26 +318,51 @@ module Infra
       return unless @env == @config.env_names.first # the repositories are the same in every environment: once
 
       scoped_apps.each do |app|
-        check = @config.apps.fetch(app)["required_check"]
-        next unless check
+        settings = @config.apps.fetch(app)
+        check = settings["required_check"]
+        dev_branch = settings["dev_branch"]
+        next unless check || dev_branch
 
-        repo = "#{@config.org}/#{@config.apps.fetch(app).fetch('repo')}"
-        name = "main requires #{check}"
+        repo = "#{@config.org}/#{settings.fetch('repo')}"
+        # name, the check it requires, the branch it is about
+        wanted = []
+        wanted << ["main requires #{check}", check, "~DEFAULT_BRANCH"] if check
+        if dev_branch
+          wanted << ["dev requires #{check}", check, "refs/heads/dev"] if check
+          wanted << ["main requires #{DEV_CHECK}", DEV_CHECK, "~DEFAULT_BRANCH"]
+        end
         say("GitHub: rulesets of #{repo}")
         begin
           present = @github.ruleset_names(repo)
+          branch_there = dev_branch && @github.branch_exists?(repo, "dev")
         rescue GitHub::Error => e
           add("ruleset", :manual, repo, e.message)
           next
         end
-        if present.include?(name)
-          add("ruleset", :ok, "#{repo}: #{name}")
-        else
-          add("ruleset", :create, "#{repo}: #{name}", "admins may bypass",
-              commands: ["gh api -X POST repos/#{repo}/rulesets --input - <<'JSON'\n#{JSON.pretty_generate(GitHub.ruleset(name, check))}\nJSON"]) do
-            @github.create_required_check(repo, name, check)
+        dev_branch_item(repo, branch_there) if dev_branch
+        wanted.each do |name, required, ref|
+          if present.include?(name)
+            add("ruleset", :ok, "#{repo}: #{name}")
+          else
+            add("ruleset", :create, "#{repo}: #{name}", "admins may bypass",
+                commands: ["gh api -X POST repos/#{repo}/rulesets --input - <<'JSON'\n#{JSON.pretty_generate(GitHub.ruleset(name, required, ref: ref))}\nJSON"]) do
+              @github.create_required_check(repo, name, required, ref: ref)
+            end
           end
         end
+      end
+    end
+
+    # The check that lets only a pull request from `dev` into `main` (the job of .github/workflows/from-dev.yml).
+    DEV_CHECK = "from-dev"
+
+    # The branch `dev` of a repository that releases through it: what is deployed to dev. It is made from `main` when missing.
+    def dev_branch_item(repo, there)
+      return add("branch", :ok, "#{repo}: dev") if there
+
+      add("branch", :create, "#{repo}: dev", "made from main",
+          commands: ["gh api -X POST repos/#{repo}/git/refs -f ref=refs/heads/dev -f sha=$(gh api repos/#{repo}/git/ref/heads/main --jq .object.sha)"]) do
+        @github.create_branch(repo, "dev")
       end
     end
 
@@ -430,9 +455,16 @@ module Infra
           end
           if listed.err.include?("not found")
             # Secrets need a Worker to be put on: it is deployed once from here (the pushes to main do it from then on), then the secrets go in.
-            add("worker", :create, worker, "deploys #{worker} once (npm run deploy:#{@env} in #{relative}), so that it has a place for its secrets") do
+            add("worker", :create, worker, "deploys #{worker} once (npm install, then npm run deploy:#{@env} in #{relative}), so that it has a place for its secrets") do
+              # The packages first (the workspaces of a repository are linked by `npm install`; it changes package-lock.json when they are new).
+              installed = @runner.run("npm", "install", "--no-audit", "--no-fund", chdir: @config.repo_dir(app, @root))
+              raise "npm install in #{File.basename(@config.repo_dir(app, @root))} failed:\n#{installed.err.strip.lines.first(12).join}" unless installed.ok
+
               deployed = @runner.run("npm", "run", "deploy:#{@env}", chdir: dir)
-              raise "npm run deploy:#{@env} in #{relative} failed: #{(deployed.err + deployed.out).strip.lines.last(6).join.strip}" unless deployed.ok
+              unless deployed.ok
+                reason = deployed.err.strip.empty? ? deployed.out : deployed.err
+                raise "npm run deploy:#{@env} in #{relative} failed:\n#{reason.strip.lines.first(12).join}"
+              end
             end
             names = []
           else
