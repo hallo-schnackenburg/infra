@@ -40,22 +40,22 @@ class CheckTest < Minitest::Test
   end
 
   def test_a_service_binding_to_the_worker_of_another_environment
-    change("photos/wrangler.production.toml", 'service = "schnackenburg-worker-production"', 'service = "schnackenburg-worker-dev"')
+    change("photos/wrangler.production.toml", 'service = "schnackenburg-api-worker-production"', 'service = "schnackenburg-api-worker-dev"')
     findings = check.findings
     assert_equal ["photos/wrangler.production.toml"], findings.map(&:file)
-    assert_equal 'service = "schnackenburg-worker-production"', findings.first.expected
+    assert_equal 'service = "schnackenburg-api-worker-production"', findings.first.expected
   end
 
   def test_a_missing_variable_of_the_worker_names_the_line_to_add
-    change("editor/worker/wrangler.toml", %(PHOTOS_ORIGINS = "https://fotos.schnackenburg.de"\n), "")
+    change("editor/api/wrangler.toml", %(PHOTOS_ORIGINS = "https://fotos.schnackenburg.de"\n), "")
     finding = check.findings.fetch(0)
-    assert_equal "editor/worker/wrangler.toml", finding.file
+    assert_equal "editor/api/wrangler.toml", finding.file
     assert_equal 'PHOTOS_ORIGINS = "https://fotos.schnackenburg.de"', finding.expected
     assert_match(/not set in \[env.production.vars\]/, finding.found)
   end
 
   def test_a_missing_id_binding_of_the_worker
-    change("editor/worker/wrangler.toml", %([[env.production.services]]\nbinding = "ID"), %([[env.production.services]]\nbinding = "OTHER"))
+    change("editor/api/wrangler.toml", %([[env.production.services]]\nbinding = "ID"), %([[env.production.services]]\nbinding = "OTHER"))
     finding = check.findings.fetch(0)
     assert_includes finding.expected, 'service = "schnackenburg-id-worker-production"'
     assert_equal 'no [[env.production.services]] with binding = "ID"', finding.found
@@ -75,5 +75,10 @@ class CheckTest < Minitest::Test
   def test_the_editor_has_a_host_in_every_environment
     assert_equal "editor.dev.schnackenburg.de", @config.host("editor", "dev")
     assert_equal "editor.schnackenburg.de", @config.host("editor", "production")
+  end
+
+  def test_the_hub_must_be_the_one_of_the_editors_worker_of_the_environment
+    change("editor/api/wrangler.toml", 'script_name = "schnackenburg-editor-worker-production"', 'script_name = "schnackenburg-editor-worker-dev"')
+    assert_equal ['script_name = "schnackenburg-editor-worker-production"'], check.findings.map(&:expected)
   end
 end

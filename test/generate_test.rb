@@ -30,25 +30,25 @@ class GenerateTest < Minitest::Test
   end
 
   def test_wrong_values_are_replaced_and_a_comment_after_them_stays
-    change("editor/worker/wrangler.toml", %(S3_BUCKET = "schnackenburg-database-production" # the bucket), %(S3_BUCKET = "old" # the bucket))
+    change("editor/api/wrangler.toml", %(S3_BUCKET = "schnackenburg-database-production" # the bucket), %(S3_BUCKET = "old" # the bucket))
     change("calendar/wrangler.production.toml", %(name = "schnackenburg-calendar-production"), %(name = "schnackenburg-calendar"))
     result = generate
-    assert_equal ["calendar/wrangler.production.toml", "editor/worker/wrangler.toml"], result.changed.sort
-    assert_includes read("editor/worker/wrangler.toml"), %(S3_BUCKET = "schnackenburg-database-production" # the bucket)
+    assert_equal ["calendar/wrangler.production.toml", "editor/api/wrangler.toml"], result.changed.sort
+    assert_includes read("editor/api/wrangler.toml"), %(S3_BUCKET = "schnackenburg-database-production" # the bucket)
     assert_empty findings
   end
 
   def test_a_missing_variable_is_added_to_its_table
-    change("editor/worker/wrangler.toml", %(PHOTOS_ORIGINS = "https://fotos.schnackenburg.de"\n), "")
+    change("editor/api/wrangler.toml", %(PHOTOS_ORIGINS = "https://fotos.schnackenburg.de"\n), "")
     generate
-    assert_includes read("editor/worker/wrangler.toml"), %(PHOTOS_ORIGINS = "https://fotos.schnackenburg.de")
+    assert_includes read("editor/api/wrangler.toml"), %(PHOTOS_ORIGINS = "https://fotos.schnackenburg.de")
     assert_empty findings
   end
 
   def test_a_missing_binding_is_added_as_an_entry
-    change("editor/worker/wrangler.toml", %([[env.production.services]]\nbinding = "ID"), %([[env.production.services]]\nbinding = "OTHER"))
+    change("editor/api/wrangler.toml", %([[env.production.services]]\nbinding = "ID"), %([[env.production.services]]\nbinding = "OTHER"))
     generate
-    assert_includes read("editor/worker/wrangler.toml"), %([[env.production.services]]\nbinding = "ID"\nservice = "schnackenburg-id-worker-production")
+    assert_includes read("editor/api/wrangler.toml"), %([[env.production.services]]\nbinding = "ID"\nservice = "schnackenburg-id-worker-production")
     assert_empty findings
   end
 

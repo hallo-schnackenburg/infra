@@ -29,10 +29,11 @@ with the exact values).
 | A Worker that does not exist yet (dev, production): deployed once with `npm run deploy:<env>` in its folder, so that its secrets have a place (from then on the pushes to `main` deploy it) | `npm run deploy:<env>` | `CLOUDFLARE_*`, installed packages (`npm ci`) |
 | The secrets of the Workers (`secrets` in `infra.yaml`): which names the Worker lacks; those with a value in `<worker_dir>/.secrets/<env>` are uploaded (never overwritten, values only through stdin) | `wrangler secret list` and `wrangler secret bulk` | a deployed Worker, the file `.secrets/<env>` |
 | The mail domain (`mail_domain`) at Brevo and the DNS records Brevo names for it, then its authentication | Brevo API and DNSimple API (once, with the first environment) | `BREVO_INFRA_API_KEY` (resource Account: read/write), the DNSimple variables |
-| The bucket and its CORS rules (the addresses from `wrangler.toml` of the editor Worker) | S3 API of Hetzner, signed in `lib/infra/s3.rb` (safe to repeat) | S3 keys in `editor/worker/.secrets/<env>` |
+| The bucket and its CORS rules (the addresses from `wrangler.toml` of the editor Worker) | S3 API of Hetzner, signed in `lib/infra/s3.rb` (safe to repeat) | S3 keys in `editor/server/.secrets/<env>` |
 | Rulesets: `main` requires the check `test` (apps with `required_check`); apps with `dev_branch` also: `dev` requires `test`, `main` requires `from-dev` (only a pull request from `dev` goes into `main`); admins may bypass | `gh api` | `gh` signed in as an admin; the repository is public or the plan allows rulesets |
 | Branch `dev` (apps with `dev_branch`), made from `main` when missing | `gh api` | `gh` signed in with write access |
-| Webhook of the editor's GitHub App (production only: `https://editor.schnackenburg.de/api/hook/github`, with the secret `WEBHOOK_SECRET`); the callback address has no API and is set once by hand | GitHub API as the app itself (token signed with `GITHUB_APP_PRIVATE_KEY`) | `GITHUB_APP_PRIVATE_KEY` and `WEBHOOK_SECRET` in the secrets file of the central Worker |
+| Default branch `dev` (apps with `dev_branch`): new pull requests go there; the rulesets about `main` name it explicitly and are changed first | `gh api` | `gh` signed in as an admin |
+| Webhook of the editor's GitHub App (production only: `https://editor.schnackenburg.de/api/hook/github`, with the secret `WEBHOOK_SECRET`); the callback address has no API and is set once by hand | GitHub API as the app itself (token signed with `GITHUB_APP_PRIVATE_KEY`) | `GITHUB_APP_PRIVATE_KEY` in `editor/api/.secrets/<env>`, `WEBHOOK_SECRET` in `editor/server/.secrets/<env>` |
 | The other GitHub Apps (`github_apps` in `infra.yaml`: the slug and the repositories each must be installed on): the missing repositories are added to the installation (once, with the first environment). GitHub lets only a GitHub App user token list the repositories of an installation, so when `gh` cannot, `apply` adds all of them (the same call again changes nothing) and `--dry-run` always shows them as CREATE. If `gh` may not add, `apply` names the settings page where it is done by hand. The apps themselves are made by hand | `gh api` | `gh` signed in as an owner of the organization and admin of the repositories |
 
 Apps with `hosts_in` exist only in those environments (the editor of dev is local: no Pages project, no host). Rulesets belong to the repositories,
@@ -42,7 +43,7 @@ The tokens and account ids are read from the environment or from a file `.env` i
 
 Not done by the tool, listed by `apply` with the values: the S3 credentials at Hetzner (they are made only in the console), the API tokens, the
 GitHub App of the editor (it needs a click in the browser; `apply` reads from the installations of the organization whether it is installed with the needed permissions and events, and lists what is lacking with the callback and webhook URLs; those two cannot be read), the values of the Worker secrets (`apply` lists the lines to write into `.secrets/<env>`)
-(`editor/worker/.secrets/upload-secrets.sh`), and deploying the Workers and Pages sites themselves.
+(`editor/api/.secrets/upload-secrets.sh`), and deploying the Workers and Pages sites themselves.
 
 `apply` stops at the first failure and says what was done up to then. Running it again is safe: what exists is `ok`.
 

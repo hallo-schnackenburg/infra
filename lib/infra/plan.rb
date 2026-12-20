@@ -358,15 +358,19 @@ module Infra
         repo = "#{@config.org}/#{settings.fetch('repo')}"
         # name, the check it requires, the branch it is about
         wanted = []
-        wanted << ["main requires #{check}", check, "~DEFAULT_BRANCH"] if check
+        # `dev` is the default branch of a repository that releases through it, so the rules about production name `main` itself.
+        main = dev_branch ? "refs/heads/main" : "~DEFAULT_BRANCH"
+        wanted << ["main requires #{check}", check, main] if check
         if dev_branch
           wanted << ["dev requires #{check}", check, "refs/heads/dev"] if check
-          wanted << ["main requires #{DEV_CHECK}", DEV_CHECK, "~DEFAULT_BRANCH"]
+          wanted << ["main requires #{DEV_CHECK}", DEV_CHECK, main]
         end
         say("GitHub: rulesets of #{repo}")
         begin
-          present = @github.ruleset_names(repo)
+          details = dev_branch ? @github.ruleset_details(repo) : @github.ruleset_names(repo).to_h { |name| [name, nil] }
+          present = details.keys
           branch_there = dev_branch && @github.branch_exists?(repo, "dev")
+          default = dev_branch && @github.default_branch(repo)
         rescue GitHub::Error => e
           add("ruleset", :manual, repo, e.message)
           next
@@ -374,7 +378,14 @@ module Infra
         dev_branch_item(repo, branch_there) if dev_branch
         wanted.each do |name, required, ref|
           if present.include?(name)
-            add("ruleset", :ok, "#{repo}: #{name}")
+            current = details[name]
+            if current && current[:include] != [ref]
+              add("ruleset", :sync, "#{repo}: #{name}", "is about #{current[:include].join(', ')}, must be about #{ref}") do
+                @github.update_ruleset(repo, current[:id], name, required, ref: ref)
+              end
+            else
+              add("ruleset", :ok, "#{repo}: #{name}")
+            end
           else
             add("ruleset", :create, "#{repo}: #{name}", "admins may bypass",
                 commands: ["gh api -X POST repos/#{repo}/rulesets --input - <<'JSON'\n#{JSON.pretty_generate(GitHub.ruleset(name, required, ref: ref))}\nJSON"]) do
@@ -382,6 +393,17 @@ module Infra
             end
           end
         end
+        default_branch_item(repo, default) if dev_branch
+      end
+    end
+
+    # The default branch of a repository that releases through `dev` is `dev`: new pull requests go there. After the rulesets, which must name `main` first.
+    def default_branch_item(repo, default)
+      return add("default_branch", :ok, "#{repo}: dev") if default == "dev"
+
+      add("default_branch", :sync, "#{repo}: dev", "is #{default}; pull requests go to the default branch",
+          commands: ["gh api -X PATCH repos/#{repo} -f default_branch=dev"]) do
+        @github.set_default_branch(repo, "dev")
       end
     end
 
@@ -717,7 +739,7 @@ module Infra
       keys = File.exist?(secrets) ? File.read(secrets).scan(/^(S3_ACCESS_KEY_ID|S3_SECRET_ACCESS_KEY)=(\S+)/).to_h : {}
       unless keys.size == 2
         return add("bucket", :manual, name, "at Hetzner (console): Object Storage bucket #{name} and S3 credentials of the project; put S3_ACCESS_KEY_ID and " \
-                                              "S3_SECRET_ACCESS_KEY into editor/server/.secrets/#{@env} (and editor/worker/.secrets/#{@env}), then run plan again")
+                                              "S3_SECRET_ACCESS_KEY into editor/server/.secrets/#{@env} (and editor/api/.secrets/#{@env}), then run plan again")
       end
 
       toml = Toml.new(File.read(File.join(worker, "wrangler.toml")))
@@ -815,13 +837,19 @@ module Infra
       end
     end
 
-    # Where the webhook of the editor's app points: the central Worker, behind the editor's address. Only where the editor has an address (production);
-    # in dev it is a tunnel that changes. The app is asked as itself (its private key and the webhook secret are in the secrets file of the Worker that has them).
+    # Where the webhook of the editor's app points: the editor's Worker, behind the editor's address. Only where the editor has an address (production);
+    # in dev it is a tunnel that changes. The app is asked as itself (its private key and the webhook secret are each in the secrets file of the Worker that has it).
     # A variable of [env.<env>.vars] in the wrangler.toml of the app's Worker, or nil.
     def worker_var(app, key)
       toml = Toml.new(File.read(File.join(@config.worker_dir(app, @root), "wrangler.toml")))
       vars = toml.entries("env.#{@env}.vars").first
       vars && toml.value(vars, key)
+    end
+
+    # The app whose Worker has the secret, and the file its value is in.
+    def secret_owner(secret)
+      owner = @config.app_names.find { |name| @config.secrets(name, @env).include?(secret) }
+      owner && [owner, File.join(@config.worker_dir(owner, @root), ".secrets", @env)]
     end
 
     def github_app_webhook
@@ -831,13 +859,12 @@ module Infra
       slug = @config.github_app(@env)
       expected = "#{base}/api/hook/github"
       title = "webhook of #{slug}"
-      owner = @config.app_names.find { |name| @config.secrets(name, @env).include?("GITHUB_APP_PRIVATE_KEY") }
-      file = owner && File.join(@config.worker_dir(owner, @root), ".secrets", @env)
-      values = file ? secret_values(file) : {}
-      key = values["GITHUB_APP_PRIVATE_KEY"]
-      secret = values["WEBHOOK_SECRET"]
+      owner, key_file = secret_owner("GITHUB_APP_PRIVATE_KEY")
+      _, file = secret_owner("WEBHOOK_SECRET")
+      key = key_file && secret_values(key_file)["GITHUB_APP_PRIVATE_KEY"]
+      secret = file && secret_values(file)["WEBHOOK_SECRET"]
       unless key && secret
-        return add("webhook", :manual, title, "GITHUB_APP_PRIVATE_KEY and WEBHOOK_SECRET are needed in #{file || 'the secrets file of the Worker'} (then apply sets the webhook to #{expected})")
+        return add("webhook", :manual, title, "GITHUB_APP_PRIVATE_KEY (#{key_file}) and WEBHOOK_SECRET (#{file}) are needed (then apply sets the webhook to #{expected})")
       end
 
       client_id = owner && worker_var(owner, "GITHUB_CLIENT_ID")
@@ -860,7 +887,7 @@ module Infra
     def app_to_do(reason)
       slug = @config.github_app(@env)
       base = @config.url("editor", @env) || "http://localhost:5174"
-      hook = @env == "production" ? "#{base}/api/hook/github" : "a tunnel to the central Worker (smee.io, port 8789), path /hook/github"
+      hook = @env == "production" ? "#{base}/api/hook/github" : "a tunnel to the Worker of the editor (smee.io, port 8788), path /hook/github"
       detail = <<~TEXT.chomp
         #{reason}
         Open https://github.com/apps/#{slug} (settings of the app in #{@config.org}) and set:

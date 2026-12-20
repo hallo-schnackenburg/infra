@@ -29,7 +29,7 @@ module Infra
     def all
       @config.env_names.each do |env|
         editor_server(env)
-        central_worker(env)
+        api_worker(env)
         id_worker(env)
         id_pages(env)
         clients(env)
@@ -50,7 +50,7 @@ module Infra
     # The `name` in a wrangler.toml is the name without the environment: wrangler appends -<env> to it.
     def base(app, kind) = @config.apps.fetch(app).fetch(kind.to_s).sub(/-%\{env\}\z/, "")
 
-    # The Worker of the editor itself (editor/server) and the central Worker (editor/worker) both carry the data repository and the bucket.
+    # The Worker of the editor itself (editor/server) and the api Worker (editor/api) both carry the data repository and the bucket.
     def editor_server(env)
       file = "editor/server/wrangler.toml"
       vars = "env.#{env}.vars"
@@ -64,10 +64,10 @@ module Infra
       req(file, vars, "PHOTOS_ORIGINS", @config.url("photos", env))
     end
 
-    def central_worker(env)
-      file = "editor/worker/wrangler.toml"
+    def api_worker(env)
+      file = "editor/api/wrangler.toml"
       vars = "env.#{env}.vars"
-      req(file, "", "name", base("worker", :worker))
+      req(file, "", "name", base("api", :worker))
       req(file, vars, "DATA_REPO", @config.data_repo_slug(env))
       req(file, vars, "S3_BUCKET", @config.bucket(env))
       req(file, vars, "ALLOWED_ORIGIN", @config.url("editor", env)) if @config.url("editor", env)
@@ -75,6 +75,8 @@ module Infra
       req(file, vars, "PHOTOS_ORIGINS", @config.url("photos", env))
       req(file, vars, "SUGGEST_ORIGINS", %w[calendar news].map { |app| @config.url(app, env) }.join(","))
       req(file, "env.#{env}.services", "service", @config.name("id", :worker, env), list: true, where: %w[binding ID])
+      # The hub is a Durable Object of the editor's Worker.
+      req(file, "env.#{env}.durable_objects.bindings", "script_name", @config.name("editor", :worker, env), list: true, where: %w[name HUB])
     end
 
     def id_worker(env)
@@ -96,7 +98,7 @@ module Infra
         file = "#{@config.apps.fetch(app)['repo']}/wrangler.#{env}.toml"
         req(file, "", "name", @config.name(app, :pages, env))
         %w[env.production.services env.preview.services].each do |table|
-          req(file, table, "service", @config.name("worker", :worker, env), list: true, optional: true)
+          req(file, table, "service", @config.name("api", :worker, env), list: true, optional: true)
         end
       end
     end
@@ -104,8 +106,8 @@ module Infra
     def editor_app
       file = "editor/app/wrangler.production.toml"
       req(file, "", "name", @config.name("editor", :pages, "production"))
-      req(file, "services", "service", @config.name("editor", :worker, "production"), list: true, where: %w[binding SERVER])
-      req(file, "services", "service", @config.name("worker", :worker, "production"), list: true, where: %w[binding WORKER])
+      req(file, "services", "service", @config.name("editor", :worker, "production"), list: true, where: %w[binding EDITOR])
+      req(file, "services", "service", @config.name("api", :worker, "production"), list: true, where: %w[binding API])
     end
 
     # The Pages project is made of the environment in the build, and the sign-in service differs per environment.

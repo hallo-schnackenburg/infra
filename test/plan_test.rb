@@ -36,7 +36,9 @@ class PlanTest < Minitest::Test
     ALL_SECRETS = %w[JWT_PRIVATE_KEY BREVO_API_KEY ANTHROPIC_API_KEY GITHUB_APP_PRIVATE_KEY GITHUB_CLIENT_SECRET SESSION_SECRET WEBHOOK_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY UPLOAD_LINK_SECRET DEV_LOGIN_PASSWORD].freeze
     attr_reader :calls, :stdins, :secret_sets
 
-    def initialize(databases: [], create_out: "created #{UUID}\n", rulesets: {}, branches: [], installations: [], installations_ok: true, secrets: ALL_SECRETS, secrets_ok: true, bulk_ok: true, app_repos: nil, repo_secrets: {})
+    def initialize(databases: [], create_out: "created #{UUID}\n", rulesets: {}, branches: [], installations: [], installations_ok: true, secrets: ALL_SECRETS, secrets_ok: true, bulk_ok: true, app_repos: nil, repo_secrets: {}, default_branch: "dev", ruleset_refs: {})
+      @default_branch = default_branch
+      @ruleset_refs = ruleset_refs
       @app_repos = app_repos
       @repo_secrets = repo_secrets
       @secret_sets = []
@@ -77,6 +79,16 @@ class PlanTest < Minitest::Test
         @secret_sets << [repo, name]
         Result.new(out: "", err: "", ok: true)
       in ["gh", "api", "-X", "PUT", _] then Result.new(out: "", err: "", ok: true)
+      in ["gh", "api", "--paginate", %r{\Arepos/(.+)/rulesets\z}, "--jq", _]
+        Result.new(out: @rulesets.fetch($1, []).each_with_index.map { |name, i| "#{i + 1}\t#{name}" }.join("\n"), err: "", ok: true)
+      in ["gh", "api", %r{\Arepos/(.+)/rulesets/(\d+)\z}, "--jq", _]
+        name = @rulesets.fetch($1).fetch($2.to_i - 1)
+        Result.new(out: @ruleset_refs.fetch(name, name.start_with?("dev ") ? "refs/heads/dev" : "refs/heads/main"), err: "", ok: true)
+      in ["gh", "api", %r{\Arepos/[^/]+/[^/]+\z}, "--jq", ".default_branch"] then Result.new(out: "#{@default_branch}\n", err: "", ok: true)
+      in ["gh", "api", "-X", "PUT", _, "--input", "-"]
+        @stdins << stdin
+        Result.new(out: "{}", err: "", ok: true)
+      in ["gh", "api", "-X", "PATCH", *] then Result.new(out: "{}", err: "", ok: true)
       in ["gh", "api", %r{\Arepos/(.+)/branches/(.+)\z}, "--jq", ".name"]
         there = @branches.include?("#{$1}:#{$2}")
         Result.new(out: there ? "#{$2}\n" : "", err: there ? "" : "gh: Not Found (HTTP 404)", ok: there)
@@ -395,7 +407,7 @@ class PlanTest < Minitest::Test
 
   def test_secrets_the_workers_have_are_ok
     items = plan("dev").items.select { |i| i.kind == "secret" }
-    assert_equal %w[schnackenburg-editor-worker-dev schnackenburg-id-worker-dev schnackenburg-worker-dev].sort, items.map(&:title).sort
+    assert_equal %w[schnackenburg-editor-worker-dev schnackenburg-id-worker-dev schnackenburg-api-worker-dev].sort, items.map(&:title).sort
     assert(items.all? { |i| i.status == :ok })
   end
 
@@ -478,14 +490,15 @@ class PlanTest < Minitest::Test
 
   def test_a_generated_secret_has_the_same_value_in_both_workers_of_the_editor
     with_secret_files("dev", editor: "OTHER=1\n")
-    Fixture.write(@root, "editor/worker/.secrets/dev", "OTHER=1\n")
+    Fixture.write(@root, "editor/api/.secrets/dev", "OTHER=1\n")
     runner = FakeRunner.new(secrets: FakeRunner::ALL_SECRETS - %w[SESSION_SECRET UPLOAD_LINK_SECRET])
     items = plan("dev", runner: runner).items.select { |i| i.kind == "secret" && i.status == :create }
-    assert_equal %w[schnackenburg-editor-worker-dev schnackenburg-worker-dev], items.map(&:title).sort
+    assert_equal %w[schnackenburg-api-worker-dev schnackenburg-editor-worker-dev], items.map(&:title).sort
     items.each { |item| item.action.call }
-    editor, worker = runner.stdins.last(2).map { |text| JSON.parse(text) }
-    assert_equal editor, worker
-    assert_includes File.read(File.join(@root, "editor/worker/.secrets/dev")), "SESSION_SECRET=#{editor['SESSION_SECRET']}"
+    editor, api = runner.stdins.last(2).map { |text| JSON.parse(text) }
+    assert_equal %w[UPLOAD_LINK_SECRET], api.keys
+    assert_equal editor["UPLOAD_LINK_SECRET"], api["UPLOAD_LINK_SECRET"]
+    assert_includes File.read(File.join(@root, "editor/api/.secrets/dev")), "UPLOAD_LINK_SECRET=#{editor['UPLOAD_LINK_SECRET']}"
   end
 
   def test_the_cloudflare_credentials_are_set_as_actions_secrets_of_every_repository_that_deploys
@@ -516,7 +529,7 @@ class PlanTest < Minitest::Test
   end
 
   def test_a_worker_that_does_not_exist_is_deployed_once_before_its_secrets_go_in
-    with_secret_files("production", editor: "ANTHROPIC_API_KEY=a\nGITHUB_CLIENT_SECRET=b\nS3_ACCESS_KEY_ID=c\nS3_SECRET_ACCESS_KEY=d\n")
+    with_secret_files("production", editor: "ANTHROPIC_API_KEY=a\nGITHUB_CLIENT_SECRET=b\nWEBHOOK_SECRET=e\nS3_ACCESS_KEY_ID=c\nS3_SECRET_ACCESS_KEY=d\n")
     runner = FakeRunner.new(secrets_ok: false)
     items = plan("production", runner: runner).items.select { |i| i.title == "schnackenburg-editor-worker-production" }
     deploy = items.first
@@ -645,16 +658,15 @@ class PlanTest < Minitest::Test
     def set_hook(url, secret) = (@set = [url, secret])
   end
 
-  def write_worker_secrets(env, body)
-    path = File.join(@root, "editor/worker/.secrets/#{env}")
-    FileUtils.mkdir_p(File.dirname(path))
-    File.write(path, body)
+  def write_webhook_secrets(env, key: nil, secret: nil)
+    Fixture.write(@root, "editor/api/.secrets/#{env}", key ? "GITHUB_APP_PRIVATE_KEY=#{key}\n" : "OTHER=1\n")
+    Fixture.write(@root, "editor/server/.secrets/#{env}", secret ? "WEBHOOK_SECRET=#{secret}\n" : "OTHER=1\n")
   end
 
   def webhook_items(plan) = plan.items.select { |i| i.kind == "webhook" }
 
   def test_the_webhook_of_the_editors_app_is_set_in_production_when_it_points_elsewhere
-    write_worker_secrets("production", %(GITHUB_APP_PRIVATE_KEY="-----BEGIN-----\\nabc\\n-----END-----"\nWEBHOOK_SECRET=hook-secret\n))
+    write_webhook_secrets("production", key: %("-----BEGIN-----\\nabc\\n-----END-----"), secret: "hook-secret")
     app = FakeApp.new("https://old.example/hook")
     asked = []
     plan = plan("production", github_app: ->(slug, client_id, key) { asked << [slug, client_id, key]; app })
@@ -666,21 +678,21 @@ class PlanTest < Minitest::Test
   end
 
   def test_a_webhook_that_points_right_is_ok
-    write_worker_secrets("production", %(GITHUB_APP_PRIVATE_KEY="k"\nWEBHOOK_SECRET=s\n))
+    write_webhook_secrets("production", key: "k", secret: "s")
     plan = plan("production", github_app: ->(*) { FakeApp.new("https://editor.schnackenburg.de/api/hook/github") })
     assert_equal [:ok], webhook_items(plan).map(&:status)
   end
 
   def test_without_the_key_the_webhook_is_left_to_the_person_and_dev_has_none
-    write_worker_secrets("production", "WEBHOOK_SECRET=s\n")
+    write_webhook_secrets("production", secret: "s")
     item = webhook_items(plan("production")).first
     assert_equal :manual, item.status
-    assert_includes item.detail, "GITHUB_APP_PRIVATE_KEY and WEBHOOK_SECRET are needed"
+    assert_includes item.detail, "are needed (then apply sets the webhook"
     assert_empty webhook_items(plan("dev"))
   end
 
   def test_a_failing_github_app_call_is_left_to_the_person
-    write_worker_secrets("production", %(GITHUB_APP_PRIVATE_KEY="k"\nWEBHOOK_SECRET=s\n))
+    write_webhook_secrets("production", key: "k", secret: "s")
     plan = plan("production", github_app: ->(*) { raise Infra::GitHubApp::Error, "GET /app/hook/config failed (401) Bad credentials" })
     assert_equal [:manual], webhook_items(plan).map(&:status)
     assert_includes webhook_items(plan).first.detail, "Bad credentials"
@@ -719,6 +731,25 @@ class PlanTest < Minitest::Test
     assert_equal [["DELETE", "/pages/projects/editor-production/domains/#{host}"], ["POST", "/pages/projects/#{project}/domains"]], http.calls.last(2).map { |c| c[0, 2] }
   end
 
+  def test_a_rule_that_is_about_the_default_branch_is_made_about_main_before_dev_becomes_the_default
+    rules = ["main requires test", "dev requires test", "main requires from-dev"]
+    repos = { "hallo-schnackenburg/editor" => rules, "hallo-schnackenburg/id" => rules }
+    runner = FakeRunner.new(rulesets: repos, branches: %w[hallo-schnackenburg/id:dev hallo-schnackenburg/editor:dev], default_branch: "main",
+                            ruleset_refs: { "main requires test" => "~DEFAULT_BRANCH", "main requires from-dev" => "~DEFAULT_BRANCH" })
+    plan = plan("dev", runner: runner)
+    stale = plan.items.select { |i| i.kind == "ruleset" && i.status == :sync }
+    assert_equal ["hallo-schnackenburg/editor: main requires from-dev", "hallo-schnackenburg/editor: main requires test",
+                  "hallo-schnackenburg/id: main requires from-dev", "hallo-schnackenburg/id: main requires test"], stale.map(&:title).sort
+    defaults = plan.items.select { |i| i.kind == "default_branch" }
+    assert_equal [:sync, :sync], defaults.map(&:status)
+    editor_items = plan.items.select { |i| i.title.start_with?("hallo-schnackenburg/editor") }
+    assert_operator editor_items.index { |i| i.kind == "default_branch" }, :>, editor_items.rindex { |i| i.kind == "ruleset" }
+    stale.each { |i| i.action.call }
+    defaults.each { |i| i.action.call }
+    assert(runner.calls.any? { |c| c[0, 4] == ["gh", "api", "-X", "PATCH"] && c[4] == "repos/hallo-schnackenburg/editor" && c.last == "default_branch=dev" })
+    assert_includes runner.stdins.join, "refs/heads/main"
+  end
+
   def test_rulesets_are_looked_at_once_not_per_environment
     assert_empty statuses(plan("production"), "ruleset")
     assert_empty statuses(plan("production"), "branch")
@@ -739,7 +770,7 @@ class PlanTest < Minitest::Test
     dev = commands.find { |c| c.start_with?("gh api -X POST repos/hallo-schnackenburg/editor/rulesets") && c.include?("refs/heads/dev") }
     assert_includes dev, %("context": "test")
     from_dev = commands.find { |c| c.start_with?("gh api -X POST repos/hallo-schnackenburg/id/rulesets") && c.include?(%("context": "from-dev")) }
-    assert_includes from_dev, "~DEFAULT_BRANCH"
+    assert_includes from_dev, "refs/heads/main"
   end
 
   def test_the_branch_dev_is_made_from_main_when_it_is_missing

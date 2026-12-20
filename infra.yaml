@@ -33,7 +33,7 @@ environments:
 # required_check  the repository has tests: `main` requires the check `test`
 # dev_branch  the repository releases through its branch `dev`: it is deployed to dev, a pull request from `dev` into `main` puts it live (production)
 # generated_secrets  secrets that are plain random values: apply makes and uploads them when missing (the file .secrets/<env> keeps them); one that
-#                  several apps have (SESSION_SECRET, UPLOAD_LINK_SECRET of the two Workers of the editor) gets the same value in all of them
+#                  several apps have (UPLOAD_LINK_SECRET of `editor` and `api`) gets the same value in all of them
 # worker_dir  where the Worker's wrangler.toml and .secrets/<env> are, from the app's folder
 # secrets  the secrets the Worker needs (names only; the values are in <worker_dir>/.secrets/<env>); `secrets_in` limits one to some environments
 # host     where it is reached (without the domain); `hosts_in` limits it to some environments
@@ -54,16 +54,16 @@ apps:
     dev_branch: true
     worker: schnackenburg-editor-worker-%{env}
     worker_dir: server
-    secrets: [ANTHROPIC_API_KEY, GITHUB_CLIENT_SECRET, SESSION_SECRET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, UPLOAD_LINK_SECRET]
-    generated_secrets: [SESSION_SECRET, UPLOAD_LINK_SECRET]   # the same value in every app that has them: see `worker`
+    secrets: [ANTHROPIC_API_KEY, GITHUB_CLIENT_SECRET, SESSION_SECRET, WEBHOOK_SECRET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, UPLOAD_LINK_SECRET]
+    generated_secrets: [SESSION_SECRET, UPLOAD_LINK_SECRET]   # UPLOAD_LINK_SECRET has the same value in `api`
     pages: schnackenburg-editor-%{env}
     host: editor
-  worker:   # the central Worker: what every component asks for and is told (pictures API, suggestions, webhook, hub); lives in the repository of the editor
+  api:   # what the sites let their visitors do (pictures API, suggestions); lives in the repository of the editor
     repo: editor
-    worker: schnackenburg-worker-%{env}
-    worker_dir: worker
-    secrets: [GITHUB_APP_PRIVATE_KEY, SESSION_SECRET, WEBHOOK_SECRET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, UPLOAD_LINK_SECRET, DEV_LOGIN_PASSWORD]
-    generated_secrets: [SESSION_SECRET, UPLOAD_LINK_SECRET]
+    worker: schnackenburg-api-worker-%{env}
+    worker_dir: api
+    secrets: [GITHUB_APP_PRIVATE_KEY, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, UPLOAD_LINK_SECRET, DEV_LOGIN_PASSWORD]
+    generated_secrets: [UPLOAD_LINK_SECRET]
     secrets_in: { DEV_LOGIN_PASSWORD: [dev] }   # only dev has the sign-in of the previews; production must never get the password
   calendar:
     repo: calendar

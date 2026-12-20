@@ -124,6 +124,38 @@ module Infra
       raise Error, "gh api -X POST repos/#{repo}/rulesets: #{(result.err + result.out).strip}" unless result.ok
     end
 
+    # name => { id:, include: [the branches it is about] } of the rulesets of a repository.
+    def ruleset_details(repo)
+      list = @runner.run("gh", "api", "--paginate", "repos/#{repo}/rulesets", "--jq", '.[] | "\(.id)\t\(.name)"')
+      raise Error, "gh api repos/#{repo}/rulesets: #{list.err.strip}" unless list.ok
+
+      list.out.each_line.map(&:chomp).reject(&:empty?).to_h do |line|
+        id, name = line.split("\t", 2)
+        one = @runner.run("gh", "api", "repos/#{repo}/rulesets/#{id}", "--jq", '.conditions.ref_name.include | join(",")')
+        raise Error, "gh api repos/#{repo}/rulesets/#{id}: #{one.err.strip}" unless one.ok
+
+        [name, { id: id, include: one.out.strip.split(",") }]
+      end
+    end
+
+    # Makes an existing ruleset the one that `ruleset(...)` describes (its branch, above all).
+    def update_ruleset(repo, id, name, check, ref:)
+      result = @runner.run("gh", "api", "-X", "PUT", "repos/#{repo}/rulesets/#{id}", "--input", "-", stdin: JSON.generate(self.class.ruleset(name, check, ref: ref)))
+      raise Error, "gh api -X PUT repos/#{repo}/rulesets/#{id}: #{(result.err + result.out).strip}" unless result.ok
+    end
+
+    def default_branch(repo)
+      result = @runner.run("gh", "api", "repos/#{repo}", "--jq", ".default_branch")
+      raise Error, "gh api repos/#{repo}: #{result.err.strip}" unless result.ok
+
+      result.out.strip
+    end
+
+    def set_default_branch(repo, branch)
+      result = @runner.run("gh", "api", "-X", "PATCH", "repos/#{repo}", "-f", "default_branch=#{branch}")
+      raise Error, "gh api -X PATCH repos/#{repo}: #{(result.err + result.out).strip}" unless result.ok
+    end
+
     def branch_exists?(repo, branch)
       result = @runner.run("gh", "api", "repos/#{repo}/branches/#{branch}", "--jq", ".name")
       return true if result.ok
