@@ -72,6 +72,9 @@ module Infra
     # The id of a D1 database, or nil.
     def d1_id(name) = request("GET", "/d1/database?name=#{URI.encode_www_form_component(name)}").find { |db| db["name"] == name }&.fetch("uuid")
 
+    # Size (file_size) and number of tables (num_tables) of a D1 database.
+    def d1_info(id) = request("GET", "/d1/database/#{id}")
+
     # The tables of a D1 database that are its own (not those of Cloudflare).
     def d1_tables(id)
       answer = request("POST", "/d1/database/#{id}/query", { sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'sqlite_%'" })

@@ -11,6 +11,7 @@ minitest and rake. The repositories are expected next to this one (`--root DIR` 
     bin/infra apply --env dev --only news,calendar   # only what belongs to these apps
     bin/infra backup --env dev [--dry-run]           # copies dev to its backup at Scaleway (run every night by .github/workflows/backup.yml)
     bin/infra restore photos --env dev [--dry-run]   # brings back what is missing: photos, accounts or data
+    bin/infra dashboard [--fast]                     # the state of dev and production as a page (.tmp/dashboard.html), opened in the browser
 
 Change a name in `infra.yaml` first, then `bin/infra generate`, then `bin/infra apply --env <env> --dry-run`.
 
@@ -48,6 +49,14 @@ GitHub App of the editor (it needs a click in the browser; `apply` reads from th
 (`editor/api/.secrets/upload-secrets.sh`), and deploying the Workers and Pages sites themselves.
 
 `apply` stops at the first failure and says what was done up to then. Running it again is safe: what exists is `ok`.
+
+## Dashboard
+
+`bin/infra dashboard` asks the services (about 10 s; `--fast` leaves out what `apply` would do, 2 s) and writes `.tmp/dashboard.html`: a map of
+the parts and how they hang together (from `infra.yaml`, a part framed red when its address or store fails), the addresses with `/api/health`,
+the newest run of every workflow on `main` and `dev` (and the newest scheduled one), how far `dev` is ahead of `main` for `editor` and `id`,
+the age of `entries.sqlite`, the buckets and the backup, the D1 databases, what `apply --dry-run` would do, and the Workers of short-lived
+environments. It changes nothing; a probe that fails shows as failed and the rest of the page stays.
 
 ## Backup
 
