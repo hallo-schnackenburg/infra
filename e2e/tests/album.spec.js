@@ -32,6 +32,25 @@ test.describe('Album-Link', () => {
     expect((await albumApi(request, 'mine')).pictures).toEqual([])
   })
 
+  test('Die Seite zum Hochladen zeigt sofort ihr Gerüst und steht danach an derselben Stelle', async ({ page }) => {
+    // The answer about the album is held back, so the page before it can be looked at.
+    let release
+    const held = new Promise((resolve) => (release = resolve))
+    await page.route('**/photos/album/info', async (route) => {
+      await held
+      await route.continue()
+    })
+    await page.goto(`/hochladen/#${albumToken()}`)
+    const stand = page.locator('#upload .button.skeleton')
+    await expect(stand).toBeVisible()
+    await expect(page.locator('#upload h1 .line')).toBeVisible()
+    const before = await stand.boundingBox()
+    release()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(TEST_ALBUM.name)
+    const after = await page.locator('#upload label.button').boundingBox()
+    expect(after).toEqual(before)
+  })
+
   test('Ein falscher Link wird abgelehnt', async ({ page }) => {
     await page.goto('/hochladen/#tests-zzzz')
     await expect(page.getByText('Der Link ist leider ungültig.')).toBeVisible()
