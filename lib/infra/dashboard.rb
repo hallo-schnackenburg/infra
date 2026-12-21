@@ -22,7 +22,7 @@ module Infra
       @stores = stores # env -> { source:, target: } or nil
       @plan = plan # env -> items of `apply --dry-run`, or nil
       @usage = usage # an Infra::Usage, or nil
-      @http = http || method(:net_probe) # [url, …] on one host -> [{ status:, ms:, first_ms: }, …]
+      @http = http || method(:net_probe) # [url, …] on one host -> [{ status:, ms: }, …]
       @now = now
     end
 
@@ -68,7 +68,7 @@ module Infra
         urls = [target[:url]]
         urls << "#{target[:url].chomp('/')}/api/health" if HEALTH.include?(target[:app])
         page, health = probe(urls)
-        target.merge(status: page[:status], ms: page[:ms], first_ms: page[:first_ms], health: health&.dig(:status))
+        target.merge(status: page[:status], ms: page[:ms], health: health&.dig(:status))
       end
     end
 
@@ -180,19 +180,17 @@ end
       urls.map { { status: e.class.name.split("::").last } }
     end
 
-    # The addresses of one host over one connection. The first request opens it (DNS, TCP, TLS: `first_ms`); then each address is asked
-    # again on the open connection, and that time (`ms`) is what the server takes, without the way there being built.
+    # The addresses of one host over one connection. A first request opens it (DNS, TCP, TLS: about the same everywhere, so not shown); then
+    # each address is asked again on the open connection, and `ms` is the time until its whole answer is downloaded.
     def net_probe(urls, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
       uri = URI(urls.first)
       ms = ->(since) { ((clock.call - since) * 1000).round }
-      started = clock.call
       Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 5, read_timeout: 10) do |http|
         http.request(Net::HTTP::Get.new(uri.request_uri))
-        first_ms = ms.call(started)
-        urls.each_with_index.map do |url, i|
+        urls.map do |url|
           at = clock.call
           status = http.request(Net::HTTP::Get.new(URI(url).request_uri)).code.to_i
-          { status: status, ms: ms.call(at), first_ms: i.zero? ? first_ms : nil }
+          { status: status, ms: ms.call(at) }
         end
       end
     end
@@ -325,7 +323,7 @@ end
             next "–" unless s
 
             health = s[:health] ? " · /api/health #{dot(http_kind(s[:health]), s[:health])}" : ""
-            %(<a href="#{h(s[:url])}">#{dot(http_kind(s[:status]), s[:status])}</a> <span class="muted"#{s[:first_ms] ? %( title="mit Verbindungsaufbau #{s[:first_ms]} ms") : ''}>#{s[:ms] ? "#{s[:ms]} ms" : ''}</span>#{health})
+            %(<a href="#{h(s[:url])}">#{dot(http_kind(s[:status]), s[:status])}</a> <span class="muted">#{s[:ms] ? "#{s[:ms]} ms" : ''}</span>#{health})
           end]
         end)
         section("Erreichbarkeit", body)

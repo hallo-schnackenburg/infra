@@ -65,7 +65,7 @@ class DashboardTest < Minitest::Test
     @stores = ->(env) { env == "dev" ? { source: source, target: target } : nil }
   end
 
-  def dashboard(runner: FakeRunner.new, plan: nil, http: ->(urls) { urls.map { |url| { status: url.include?("kalender") ? 502 : 200, ms: url.end_with?("/api/health") ? 7 : 40, first_ms: 120 } } })
+  def dashboard(runner: FakeRunner.new, plan: nil, http: ->(urls) { urls.map { |url| { status: url.include?("kalender") ? 502 : 200, ms: url.end_with?("/api/health") ? 7 : 40 } } })
     Infra::Dashboard.new(@config, "/root", runner: runner, cloudflare: FakeCloudflare.new, stores: @stores, plan: plan, http: http, now: NOW)
   end
 
@@ -77,40 +77,54 @@ class DashboardTest < Minitest::Test
     assert_equal ["https://neu.schnackenburg.de", nil], sites.find { |s| s[:app] == "website" && s[:env] == "production" }.values_at(:url, :health), "website has no /api"
   end
 
-  def test_the_time_shown_is_that_of_the_open_connection_and_the_first_one_is_in_the_title
+  def test_the_time_shown_is_the_download_of_the_page_on_the_open_connection
     html = Infra::Dashboard.render(dashboard.collect)
-    assert_includes html, %(<span class="muted" title="mit Verbindungsaufbau 120 ms">40 ms</span>)
+    assert_includes html, %(<span class="muted">40 ms</span>)
     refute_includes html, ">7 ms<", "the time of /api/health is not shown"
   end
 
-  # A server on this machine that counts connections and requests: the probe opens one connection per host, asks the first address once to
-  # open it, then every address again; the time shown is that of the second request.
-  def test_the_probe_asks_over_one_connection_and_times_the_request_on_the_open_one
+  # A server on this machine that counts connections and requests; `pause` seconds pass between the head of an answer and its body.
+  def with_server(pause: 0)
     server = TCPServer.new("127.0.0.1", 0)
-    connections = 0
-    paths = []
+    seen = { connections: 0, paths: [] }
     thread = Thread.new do
       loop do
         client = server.accept
-        connections += 1
+        seen[:connections] += 1
         Thread.new(client) do |c|
           while (line = c.gets)
-            paths << line.split[1]
+            seen[:paths] << line.split[1]
             nil while (header = c.gets) && header != "\r\n"
-            c.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok")
+            c.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n")
+            sleep pause
+            c.write("ok")
           end
           c.close
         end
       end
     end
-    ticks = [0.0, 0.25, 1.0, 1.04, 2.0, 2.01].each
-    base = "http://127.0.0.1:#{server.addr[1]}"
-    result = dashboard(http: nil).send(:net_probe, ["#{base}/", "#{base}/api/health"], clock: -> { ticks.next })
-    assert_equal [{ status: 200, ms: 40, first_ms: 250 }, { status: 200, ms: 10, first_ms: nil }], result
-    assert_equal [1, ["/", "/", "/api/health"]], [connections, paths]
+    yield "http://127.0.0.1:#{server.addr[1]}", seen
   ensure
     thread&.kill
     server&.close
+  end
+
+  # The probe opens one connection per host, asks the first address once to open it, then every address again; the time shown is that of
+  # the second request.
+  def test_the_probe_asks_over_one_connection_and_times_the_request_on_the_open_one
+    with_server do |base, seen|
+      ticks = [1.0, 1.04, 2.0, 2.01].each
+      result = dashboard(http: nil).send(:net_probe, ["#{base}/", "#{base}/api/health"], clock: -> { ticks.next })
+      assert_equal [{ status: 200, ms: 40 }, { status: 200, ms: 10 }], result
+      assert_equal [1, ["/", "/", "/api/health"]], seen.values
+    end
+  end
+
+  def test_the_time_lasts_until_the_whole_answer_is_downloaded_not_only_its_head
+    with_server(pause: 0.3) do |base, _|
+      ms = dashboard(http: nil).send(:net_probe, ["#{base}/"]).first[:ms]
+      assert_operator ms, :>=, 300
+    end
   end
 
   def test_an_address_that_does_not_answer_is_named_by_its_error
