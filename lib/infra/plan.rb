@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "pathname"
 require "securerandom"
 require "resolv"
 require "stringio"
@@ -860,25 +861,67 @@ module Infra
       end
     end
 
-    # The end-to-end tests (e2e/ of infra, run by .github/workflows/e2e.yml against dev) sign in at `id` with its TEST_LOGIN_PASSWORD: the same value as
-    # an Actions secret of infra. Only dev has the password; apply makes it with the secrets of the Workers, and copies it on the next run.
+    # The end-to-end tests (e2e/ of infra, run by .github/workflows/e2e.yml against dev) need some values as Actions secrets of infra: the password of the
+    # test sign-in of `id` (TEST_LOGIN_PASSWORD) and the secret of the upload links (UPLOAD_LINK_SECRET of `api`), from the secrets files of the Workers,
+    # and the deploy app, which closes the suggestions the tests send. Only dev has the test sign-in; apply makes it with the secrets of the Workers, and
+    # copies it on the next run.
     E2E_SECRET = "TEST_LOGIN_PASSWORD"
+    E2E_WORKER_SECRETS = { "TEST_LOGIN_PASSWORD" => "id", "UPLOAD_LINK_SECRET" => "api" }.freeze
+    E2E_CREDENTIALS = %w[DEPLOY_APP_ID DEPLOY_APP_PRIVATE_KEY].freeze
+    # The album the tests upload into by its link (e2e/tests/album.spec.js): a fixed id, always open, its link of the version `e2e`.
+    TEST_ALBUM_ID = "0000000000000000000000test"
+    TEST_ALBUM = <<~YAML
+      id: "#{TEST_ALBUM_ID}"
+      type: folder:album
+      of: object
+      name: Tests
+      upload: true
+      upload_links:
+        - version: e2e
+    YAML
 
     def e2e_secrets
       return unless @env == "dev" && @config.secrets("id", @env).include?(E2E_SECRET)
-      return add("e2e", :manual, "GitHub Actions secret of the end-to-end tests", "gh is not usable") unless @github
+      return add("e2e", :manual, "GitHub Actions secrets of the end-to-end tests", "gh is not usable") unless @github
 
       repo = @config.infra_repo
-      title = "#{repo}: #{E2E_SECRET}"
       say("GitHub: secrets of #{repo}")
-      return add("e2e", :ok, title) if @github.secret_names(repo).include?(E2E_SECRET)
+      present = @github.secret_names(repo)
+      E2E_WORKER_SECRETS.each do |name, app|
+        title = "#{repo}: #{name}"
+        next add("e2e", :ok, title) if present.include?(name)
 
-      file = File.join(@config.worker_dir("id", @root), ".secrets", @env)
-      value = File.exist?(file) ? File.read(file)[/^#{E2E_SECRET}=(\S+)/, 1] : nil
-      # Made by the secrets of the Workers on this run: the next apply copies it.
-      return add("e2e", :manual, title, "#{E2E_SECRET} is not in id/.secrets/#{@env} yet: apply again") unless value
+        dir = @config.worker_dir(app, @root)
+        file = File.join(dir, ".secrets", @env)
+        value = File.exist?(file) ? File.read(file)[/^#{name}=(\S+)/, 1] : nil
+        where = "#{Pathname(dir).relative_path_from(Pathname(File.expand_path(@root)))}/.secrets/#{@env}"
+        # Made by the secrets of the Workers on this run: the next apply copies it.
+        next add("e2e", :manual, title, "#{name} is not in #{where} yet: apply again") unless value
 
-      add("e2e", :create, title, "value of #{E2E_SECRET} from id/.secrets/#{@env}", commands: ["gh secret set #{E2E_SECRET} -R #{repo}"]) { @github.set_secret(repo, E2E_SECRET, value) }
+        add("e2e", :create, title, "value of #{name} from #{where}", commands: ["gh secret set #{name} -R #{repo}"]) { @github.set_secret(repo, name, value) }
+      end
+      E2E_CREDENTIALS.each do |name|
+        title = "#{repo}: #{name}"
+        next add("e2e", :ok, title) if present.include?(name)
+        next add("e2e", :manual, title, "#{name} is not set here (run bin/infra deploy-app): not copied") if @credentials[name].to_s.empty?
+
+        add("e2e", :create, title, "value of #{name} from infra/.secrets", commands: ["gh secret set #{name} -R #{repo}"]) { @github.set_secret(repo, name, @credentials[name]) }
+      end
+      test_album
+    rescue GitHub::Error => e
+      add("e2e", :manual, "GitHub Actions secrets of the end-to-end tests", e.message)
+    end
+
+    def test_album
+      data = @config.data_repo_slug(@env)
+      path = "folders/#{TEST_ALBUM_ID[-2]}/#{TEST_ALBUM_ID[-1]}/#{TEST_ALBUM_ID}.yaml"
+      title = "#{data}: album Tests"
+      say("GitHub: album of the tests in #{data}")
+      return add("e2e", :ok, title) if @github.file_exists?(data, path)
+
+      add("e2e", :create, title, "the album the end-to-end tests upload into by its link (visible on the photo site)", commands: ["gh api -X PUT repos/#{data}/contents/#{path}"]) do
+        @github.create_file(data, path, TEST_ALBUM, "Album Tests")
+      end
     end
 
     # Web Analytics of the sites that count their page views, production only (no cookies, nothing kept in the browser): the token of the app's

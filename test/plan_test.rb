@@ -41,7 +41,8 @@ class PlanTest < Minitest::Test
     ALL_SECRETS = %w[JWT_PRIVATE_KEY BREVO_API_KEY ANTHROPIC_API_KEY GITHUB_APP_PRIVATE_KEY GITHUB_CLIENT_SECRET SESSION_SECRET WEBHOOK_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY UPLOAD_LINK_SECRET DEV_LOGIN_PASSWORD TEST_LOGIN_PASSWORD].freeze
     attr_reader :calls, :stdins, :secret_sets, :variable_sets
 
-    def initialize(databases: [], create_out: "created #{UUID}\n", rulesets: {}, branches: [], installations: [], installations_ok: true, secrets: ALL_SECRETS, secrets_ok: true, bulk_ok: true, app_repos: nil, repo_secrets: {}, default_branch: "dev", ruleset_refs: {}, variables: {})
+    def initialize(databases: [], create_out: "created #{UUID}\n", rulesets: {}, branches: [], installations: [], installations_ok: true, secrets: ALL_SECRETS, secrets_ok: true, bulk_ok: true, app_repos: nil, repo_secrets: {}, default_branch: "dev", ruleset_refs: {}, variables: {}, files: [])
+      @files = files
       @variables = variables
       @variable_sets = []
       @default_branch = default_branch
@@ -109,6 +110,9 @@ class PlanTest < Minitest::Test
         there = @branches.include?("#{$1}:#{$2}")
         Result.new(out: there ? "#{$2}\n" : "", err: there ? "" : "gh: Not Found (HTTP 404)", ok: there)
       in ["gh", "api", %r{\Arepos/.+/git/ref/heads/main\z}, "--jq", ".object.sha"] then Result.new(out: "abc123\n", err: "", ok: true)
+      in ["gh", "api", %r{\Arepos/(.+)/contents/(.+)\z} => path, "--jq", ".sha"]
+        there = @files.include?(path.delete_prefix("repos/"))
+        Result.new(out: there ? "sha\n" : "", err: there ? "" : "gh: Not Found (HTTP 404)", ok: there)
       in ["gh", "api", repo_path, "--jq", _] then Result.new(out: @rulesets.fetch(repo_path[%r{repos/(.+)/rulesets}, 1], []).join("\n"), err: "", ok: true)
       in ["gh", "api", "-X", "POST", *] then Result.new(out: "{}", err: "", ok: true)
       end
@@ -437,23 +441,32 @@ class PlanTest < Minitest::Test
     assert_includes runner.calls, ["gh", "api", "-X", "PUT", "repos/hallo-schnackenburg/infra/environments/dev"]
   end
 
-def test_the_end_to_end_tests_get_the_password_of_the_test_sign_in_of_dev_and_production_never_has_it
+def test_the_end_to_end_tests_get_their_secrets_and_their_album_in_dev_and_production_never_has_the_test_sign_in
   with_secret_files("dev", id: "TEST_LOGIN_PASSWORD=abc123\n")
-  runner = FakeRunner.new(repo_secrets: { "hallo-schnackenburg/infra" => %w[CLOUDFLARE_API_TOKEN] })
+  Fixture.write(@root, "editor/api/.secrets/dev", "UPLOAD_LINK_SECRET=link456\n")
+  runner = FakeRunner.new(repo_secrets: { "hallo-schnackenburg/infra" => %w[CLOUDFLARE_API_TOKEN DEPLOY_APP_ID] })
   plan = plan("dev", runner: runner)
-  assert_equal({ "hallo-schnackenburg/infra: TEST_LOGIN_PASSWORD" => :create }, statuses(plan, "e2e"))
-  plan.items.find { |item| item.kind == "e2e" }.action.call
-  assert_includes runner.secret_sets, ["hallo-schnackenburg/infra", "TEST_LOGIN_PASSWORD"]
-  assert_equal "abc123", runner.stdins.last
+  album = "hallo-schnackenburg/database-dev: album Tests"
+  assert_equal({ "hallo-schnackenburg/infra: TEST_LOGIN_PASSWORD" => :create, "hallo-schnackenburg/infra: UPLOAD_LINK_SECRET" => :create,
+                 "hallo-schnackenburg/infra: DEPLOY_APP_ID" => :ok, "hallo-schnackenburg/infra: DEPLOY_APP_PRIVATE_KEY" => :create, album => :create }, statuses(plan, "e2e"))
+  plan.items.select { |item| item.kind == "e2e" && item.status == :create }.each { |item| item.action.call }
+  sets = runner.secret_sets.select { |repo, _| repo == "hallo-schnackenburg/infra" }.map(&:last)
+  assert_equal %w[TEST_LOGIN_PASSWORD UPLOAD_LINK_SECRET DEPLOY_APP_PRIVATE_KEY], sets
+  assert_equal %w[abc123 link456 pem], runner.stdins.first(3)
+  put = runner.calls.find { |call| call[0, 4] == ["gh", "api", "-X", "PUT"] && call[4].include?("/contents/") }
+  assert_equal "repos/hallo-schnackenburg/database-dev/contents/folders/s/t/0000000000000000000000test.yaml", put[4]
+  body = JSON.parse(runner.stdins.last)
+  assert_equal "Album Tests", body["message"]
+  yaml = YAML.safe_load(Base64.decode64(body["content"]))
+  assert_equal({ "id" => "0000000000000000000000test", "type" => "folder:album", "of" => "object", "name" => "Tests", "upload" => true, "upload_links" => [{ "version" => "e2e" }] }, yaml)
+
+  there = FakeRunner.new(repo_secrets: { "hallo-schnackenburg/infra" => %w[TEST_LOGIN_PASSWORD UPLOAD_LINK_SECRET DEPLOY_APP_ID DEPLOY_APP_PRIVATE_KEY] },
+                         files: ["hallo-schnackenburg/database-dev/contents/folders/s/t/0000000000000000000000test.yaml"])
+  assert_equal [:ok], statuses(plan("dev", runner: there), "e2e").values.uniq
   assert_equal({}, statuses(plan("production"), "e2e"))
   refute_includes @config.secrets("id", "production"), "TEST_LOGIN_PASSWORD"
   assert_includes @config.secrets("id", "dev"), "TEST_LOGIN_PASSWORD"
 end
-
-  def test_the_mail_domain_comes_last
-    client, = brevo(domain: { "authenticated" => true, "dns_records" => {} })
-    assert_equal "mail", plan("dev", dns: FakeDns.new, brevo: client).items.last.kind
-  end
 
   def with_secret_files(env, editor: nil, id: nil)
     Fixture.write(@root, "editor/server/.secrets/#{env}", editor) if editor

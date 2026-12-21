@@ -99,6 +99,22 @@ module Infra
       raise Error, "gh api repos/#{slug}: #{result.err.strip}"
     end
 
+    # Whether a file is on the default branch of a repository.
+    def file_exists?(repo, path)
+      result = @runner.run("gh", "api", "repos/#{repo}/contents/#{path}", "--jq", ".sha")
+      return true if result.ok
+      return false if result.err.include?("404") || result.err.include?("Not Found")
+
+      raise Error, "gh api repos/#{repo}/contents/#{path}: #{result.err.strip}"
+    end
+
+    # Writes a new file on the default branch (one commit by the sign-in of `gh`); the content goes in through stdin.
+    def create_file(repo, path, content, message)
+      body = JSON.generate(message: message, content: Base64.strict_encode64(content))
+      result = @runner.run("gh", "api", "-X", "PUT", "repos/#{repo}/contents/#{path}", "--input", "-", stdin: body)
+      raise Error, "gh api -X PUT repos/#{repo}/contents/#{path}: #{(result.err + result.out).strip}" unless result.ok
+    end
+
     # A clone of the repository in another organization: an empty repository there, filled with the default branch of the source (a mirror, not a fork:
     # a token reaches one organization only, so a fork would need one that reads the source and writes the target; the two tokens are used one at a time).
     # The tokens go to git through its environment, never onto a command line.
