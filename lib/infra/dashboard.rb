@@ -251,8 +251,8 @@ end
         td.wrap { white-space: normal; }
         .num { text-align: right; font-variant-numeric: tabular-nums; }
         a { color: inherit; }
-        .s { display: inline-flex; align-items: center; gap: 6px; }
-        .s::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted, #6b6b73); flex: none; }
+        .s { display: inline-block; white-space: nowrap; }
+        .s::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; vertical-align: 0.05em; border-radius: 50%; background: var(--muted, #6b6b73); }
         .ok::before { background: #4f8a2a; } .bad::before { background: var(--danger, #b14434); } .warn::before { background: #d9a400; }
         svg { display: block; width: 100%; height: auto; min-width: 760px; }
         svg .node rect { fill: var(--surface, #fff); stroke: var(--border, #d4d4d8); stroke-width: 1.5; }
