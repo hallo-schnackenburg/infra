@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "time"
 require "net/http"
 require "openssl"
 require "timeout"
@@ -75,6 +76,20 @@ module Infra
     rescue JSON::ParserError
       raise Error, "analytics: the answer is not JSON (#{status})"
     end
+
+# The runs of the cron triggers of a Worker since `since` (at most a week back: the analytics of this account reach no further), newest first.
+def scheduled_runs(script, since)
+  fields = %(s: workersInvocationsScheduled(limit: 20, orderBy: [datetime_DESC], filter: {scriptName: "#{script}", datetime_geq: "#{since.utc.iso8601}"}) { datetime status cpuTimeUs })
+  Array(analytics(fields)["s"]).map { |run| { at: Time.parse(run["datetime"]), status: run["status"], cpu_ms: run["cpuTimeUs"].to_i / 1000 } }
+end
+
+# The log lines of a Worker that contain `text`, newest first (Workers Logs: kept three days on the Free plan, only for a Worker with [observability]).
+def log_lines(script, text, since, now = Time.now)
+  filters = [{ key: "$metadata.service", operation: "eq", type: "string", value: script }, { key: "$metadata.message", operation: "includes", type: "string", value: text }]
+  result = request("POST", "/workers/observability/telemetry/query",
+                   { queryId: "infra", view: "events", limit: 10, timeframe: { from: (since.to_f * 1000).to_i, to: (now.to_f * 1000).to_i }, parameters: { filters: filters } })
+  Array(result.dig("events", "events")).map { |e| { at: Time.at(e["timestamp"].to_i / 1000.0), message: e.dig("$metadata", "message").to_s } }.sort_by { |l| -l[:at].to_f }
+end
 
     # The rows of a read-only SQL statement on a D1 database.
     def d1_query(id, sql) = request("POST", "/d1/database/#{id}/query", { sql: sql }).dig(0, "results") || []

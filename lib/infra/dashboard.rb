@@ -36,6 +36,7 @@ module Infra
         releases: -> { releases },
         data: -> { each_env { |env| artifacts(env) } },
         storage: -> { each_env { |env| storage(env) } },
+        sweep: -> { each_env { |env| sweep(env) } },
         d1: -> { each_env { |env| d1(env) } },
         ephemeral: -> { ephemeral },
         open: -> { each_env { |env| open_items(env) } },
@@ -126,6 +127,22 @@ module Infra
       { env: env, error: e.message }
     end
 
+# The nightly clean-up of the store (the cron trigger of the api Worker, editor/api/src/index.ts cleanUp): its last run, and what that run
+# deleted, from its log line (Workers Logs keep three days, the analytics of the runs a week).
+SWEEP_APP = "api"
+SWEEP_LOG = "clean-up of the store"
+
+def sweep(env)
+  script = @config.name(SWEEP_APP, :worker, env)
+  run = @cloudflare.scheduled_runs(script, @now - 7 * 86_400).first
+  line = run && @cloudflare.log_lines(script, SWEEP_LOG, @now - 3 * 86_400, @now).find { |l| (l[:at] - run[:at]).abs < 600 }
+  counts = line && line[:message].match(/(\d+) of (\d+) pictures deleted, (\d+) left/)
+  { env: env, script: script, at: run&.dig(:at), status: run&.dig(:status), cpu_ms: run&.dig(:cpu_ms),
+    deleted: counts && counts[1].to_i, total: counts && counts[2].to_i, left: counts && counts[3].to_i }
+rescue Cloudflare::Error => e
+  { env: env, script: script, error: e.message }
+end
+
     def d1(env)
       name = @config.name("id", :d1, env)
       id = @cloudflare.d1_id(name) or return { env: env, name: name, error: "missing" }
@@ -201,6 +218,7 @@ module Infra
           #{releases}
           #{data}
           #{storage}
+          #{sweep}
           #{d1}
           #{open_items}
           #{ephemeral}
@@ -356,6 +374,20 @@ module Infra
         end)
         section("Speicher", body)
       end
+
+  def sweep
+    rows = Array(@d[:sweep])
+    body = table(["Umgebung", "Worker", "Zuletzt", ["Rechenzeit", "num"], ["Gelöscht", "num"], ["Übrig", "num"]], rows.map do |r|
+      next [h(r[:env]), h(r[:script]), [dot("bad", r[:error]), "wrap"], "", "", ""] if r[:error]
+      next [h(r[:env]), h(r[:script]), dot("bad", "kein Lauf in 7 Tagen"), "", "", ""] unless r[:at]
+
+      kind = r[:status] != "success" ? "bad" : (@d[:generated] - r[:at]) > 26 * 3600 ? "warn" : "ok"
+      deleted = r[:deleted] ? "#{number(r[:deleted])} von #{number(r[:total])}" : "–"
+      left = r[:left] ? dot(r[:left].zero? ? "ok" : "warn", number(r[:left])) : "–"
+      [h(r[:env]), h(r[:script]), dot(kind, r[:status] == "success" ? age(r[:at]) : "#{age(r[:at])}: #{r[:status]}"), ["#{number(r[:cpu_ms])} ms", "num"], [h(deleted), "num"], [left, "num"]]
+    end)
+    section("Aufräumen", body)
+  end
 
       def d1
         rows = Array(@d[:d1])

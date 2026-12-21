@@ -61,6 +61,34 @@ class CloudflareTest < Minitest::Test
     assert_match(/not authorized/, error.message)
   end
 
+  def test_the_runs_of_the_cron_triggers_of_a_worker
+    query = nil
+    http = lambda do |_method, _url, _headers, body|
+      query = JSON.parse(body)["query"]
+      [200, JSON.generate(data: { viewer: { accounts: [{ s: [{ datetime: "2026-12-21T02:40:21Z", status: "success", cpuTimeUs: 1_377_334 }] }] } })]
+    end
+    runs = Infra::Cloudflare.new(account_id: "a", token: "t", http: http).scheduled_runs("w-dev", Time.utc(2026, 12, 14))
+    assert_equal [{ at: Time.utc(2026, 12, 21, 2, 40, 21), status: "success", cpu_ms: 1377 }], runs
+    assert_includes query, %(workersInvocationsScheduled(limit: 20, orderBy: [datetime_DESC], filter: {scriptName: "w-dev", datetime_geq: "2026-12-14T00:00:00Z"}))
+  end
+
+  def test_the_log_lines_of_a_worker_newest_first
+    sent = nil
+    http = lambda do |method, url, _headers, body|
+      raise "wrong call" unless method == "POST" && url.end_with?("/accounts/a/workers/observability/telemetry/query")
+
+      sent = JSON.parse(body)
+      events = [{ timestamp: 1_000_000, "$metadata": { message: "old" } }, { timestamp: 2_000_000, "$metadata": { message: "new" } }]
+      [200, JSON.generate(success: true, result: { events: { events: events } })]
+    end
+    lines = Infra::Cloudflare.new(account_id: "a", token: "t", http: http).log_lines("w-dev", "clean-up", Time.at(100), Time.at(200))
+    assert_equal %w[new old], lines.map { |l| l[:message] }
+    assert_equal Time.at(2000), lines.first[:at]
+    assert_equal({ "from" => 100_000, "to" => 200_000 }, sent["timeframe"])
+    assert_equal [{ "key" => "$metadata.service", "operation" => "eq", "type" => "string", "value" => "w-dev" },
+                  { "key" => "$metadata.message", "operation" => "includes", "type" => "string", "value" => "clean-up" }], sent.dig("parameters", "filters")
+  end
+
   def test_d1_query_gives_the_rows
     http = lambda do |method, url, _headers, body|
       raise "wrong call" unless method == "POST" && url.end_with?("/accounts/a/d1/database/db/query") && JSON.parse(body) == { "sql" => "SELECT 1" }

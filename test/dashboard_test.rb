@@ -39,6 +39,21 @@ class DashboardTest < Minitest::Test
     def d1_info(_id) = { "file_size" => 98_304, "num_tables" => 7 }
 
     def worker_scripts = %w[schnackenburg-api-worker-dev schnackenburg-api-worker-pr-12 schnackenburg-id-worker-local-sven]
+
+    # dev: last night, with its log line; production: a failed run two days ago, its log gone.
+    def scheduled_runs(script, _since)
+      return [{ at: Time.utc(2026, 12, 20, 2, 40), status: "success", cpu_ms: 1377 }, { at: Time.utc(2026, 12, 19, 2, 40), status: "success", cpu_ms: 900 }] if script.end_with?("-dev")
+
+      [{ at: Time.utc(2026, 12, 18, 2, 40), status: "exceededCpu", cpu_ms: 51 }]
+    end
+
+    def log_lines(script, text, _since, _now)
+      raise "asked for #{text}" unless text == "clean-up of the store"
+      return [] unless script.end_with?("-dev")
+
+      [{ at: Time.utc(2026, 12, 20, 2, 40, 5), message: "clean-up of the store: 3 of 120 pictures deleted, 2 left for the next time" },
+       { at: Time.utc(2026, 12, 19, 2, 40, 3), message: "clean-up of the store: 9 of 125 pictures deleted, 0 left for the next time" }]
+    end
   end
 
   def setup
@@ -94,6 +109,19 @@ class DashboardTest < Minitest::Test
     assert_equal({ "id" => "schnackenburg-id-worker", "editor" => "schnackenburg-editor-worker", "api" => "schnackenburg-api-worker" }, data[:map_workers])
     assert_equal "fotos.schnackenburg.de", data[:map_pages]["photos"]
   end
+
+def test_the_last_clean_up_of_the_store_with_what_it_deleted_and_a_failed_one_as_failed
+  sweep = dashboard.collect[:sweep]
+  assert_equal({ env: "dev", script: "schnackenburg-api-worker-dev", at: Time.utc(2026, 12, 20, 2, 40), status: "success", cpu_ms: 1377, deleted: 3, total: 120, left: 2 }, sweep[0])
+  assert_equal({ env: "production", script: "schnackenburg-api-worker-production", at: Time.utc(2026, 12, 18, 2, 40), status: "exceededCpu", cpu_ms: 51, deleted: nil, total: nil, left: nil }, sweep[1])
+  html = page
+  assert_includes html, "<h2>Aufräumen</h2>"
+  assert_includes html, "3 von 120"
+  assert_includes html, "1.377 ms"
+  assert_match %r{<span class="s ok">vor 18 h</span>}, html
+  assert_match %r{<span class="s warn">2</span>}, html
+  assert_match %r{<span class="s bad">vor 3 Tagen: exceededCpu</span>}, html
+end
 
   def test_what_apply_would_do_is_listed_without_what_is_ok
     item = ->(status, title) { Infra::Plan::Item.new(kind: "backup", status: status, title: title, detail: "d") }
