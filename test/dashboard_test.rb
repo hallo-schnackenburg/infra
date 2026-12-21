@@ -27,7 +27,7 @@ class DashboardTest < Minitest::Test
           { "workflowName" => "validate", "conclusion" => "failure", "status" => "completed", "createdAt" => "2026-12-20T20:40:00Z", "event" => "push", "headBranch" => "submission/x", "url" => "u3" }
         ]
         Result.new(out: JSON.generate(runs), err: "", ok: true)
-      in ["gh", "api", %r{compare/main\.\.\.dev}, *] then Result.new(out: "3\t1\n", err: "", ok: true)
+      in ["gh", "api", %r{compare/main\.\.\.dev}, *] then Result.new(out: "3\n", err: "", ok: true)
       in ["gh", "api", %r{/commits/artifacts}, *] then Result.new(out: "2026-12-19T10:00:00Z\n", err: "", ok: true)
       end
     end
@@ -88,7 +88,7 @@ class DashboardTest < Minitest::Test
                    accounts: "accounts/2026-12-20.sql", data: nil, gone: 1 }, dev)
     assert_equal "keys missing", data[:storage].find { |r| r[:env] == "production" }[:error]
     assert_equal [{ env: "dev", name: "schnackenburg-id-dev", bytes: 98_304, tables: 7 }, { env: "production", name: "schnackenburg-id-production", error: "missing" }], data[:d1]
-    assert_equal [{ app: "id", repo: "hallo-schnackenburg/id", ahead: 3, behind: 1 }, { app: "editor", repo: "hallo-schnackenburg/editor", ahead: 3, behind: 1 }], data[:releases]
+    assert_equal [{ app: "id", repo: "hallo-schnackenburg/id", ahead: 3 }, { app: "editor", repo: "hallo-schnackenburg/editor", ahead: 3 }], data[:releases]
     assert_equal %w[schnackenburg-api-worker-pr-12 schnackenburg-id-worker-local-sven], data[:ephemeral].map { |r| r[:name] }
     assert_equal Time.utc(2026, 12, 19, 10), data[:data].first[:built]
     assert_equal({ "id" => "schnackenburg-id-worker", "editor" => "schnackenburg-editor-worker", "api" => "schnackenburg-api-worker" }, data[:map_workers])
@@ -105,6 +105,12 @@ class DashboardTest < Minitest::Test
   def page
     data = dashboard(plan: ->(_) { [Infra::Plan::Item.new(kind: "dns", status: :manual, title: "CNAME <x>", detail: "by hand")] }).collect
     Infra::Dashboard.render(data, tokens: ":root { --surface: #fff; }")
+  end
+
+  def test_a_release_shows_only_what_dev_has_and_main_not_yet
+    html = page
+    assert_includes html, "3 Commits"
+    refute_includes html, "main vor dev" # only the merge commits of the releases: never anything to do
   end
 
   def test_the_page_shows_failures_as_failures

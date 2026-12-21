@@ -97,11 +97,10 @@ module Infra
     def releases
       @config.app_names.select { |app| @config.apps.fetch(app)["dev_branch"] }.map do |app|
         repo = "#{@config.org}/#{@config.apps.fetch(app).fetch('repo')}"
-        result = @runner.run("gh", "api", "repos/#{repo}/compare/main...dev", "--jq", "[.ahead_by, .behind_by] | @tsv")
+        result = @runner.run("gh", "api", "repos/#{repo}/compare/main...dev", "--jq", ".ahead_by")
         next { app: app, repo: repo, error: result.err.strip.lines.first.to_s.strip } unless result.ok
 
-        ahead, behind = result.out.split.map(&:to_i)
-        { app: app, repo: repo, ahead: ahead, behind: behind }
+        { app: app, repo: repo, ahead: result.out.strip.to_i }
       end
     end
 
@@ -325,10 +324,10 @@ module Infra
 
       def releases
         rows = Array(@d[:releases])
-        body = table(["App", ["dev vor main", "num"], ["main vor dev", "num"]], rows.map do |r|
-          next [h(r[:app]), [h(r[:error]), "wrap"], ""] if r[:error]
+        body = table(["App", ["dev vor main", "num"]], rows.map do |r|
+          next [h(r[:app]), [h(r[:error]), "wrap"]] if r[:error]
 
-          [h(r[:app]), [dot(r[:ahead].zero? ? "ok" : "warn", "#{r[:ahead]} Commits"), "num"], [h(r[:behind]), "num"]]
+          [h(r[:app]), [dot(r[:ahead].zero? ? "ok" : "warn", "#{r[:ahead]} #{r[:ahead] == 1 ? 'Commit' : 'Commits'}"), "num"]]
         end)
         section("Releases", body)
       end
