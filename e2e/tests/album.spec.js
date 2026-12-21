@@ -1,7 +1,7 @@
 // Hochladen über den Link eines Albums, ohne Konto (/hochladen/#<link>): ins Album „Tests“ von database-dev, das bin/infra apply anlegt. Der Browser
 // der Tests hat eine feste Kennung für seine Uploads, so nimmt jeder Lauf auch heraus, was ein abgebrochener zurückgelassen hat.
 import { expect, test } from '@playwright/test'
-import { BATCH, TEST_ALBUM, albumApi, albumToken, emptyAlbum, freshPicture } from '../support.js'
+import { BATCH, PERSON_PAGE, SITES, TEST_ALBUM, albumApi, albumToken, emptyAlbum, freshPicture, mine, removeAll } from '../support.js'
 
 test.describe('Album-Link', () => {
   test.use({ storageState: { cookies: [], origins: [] } })
@@ -35,5 +35,36 @@ test.describe('Album-Link', () => {
   test('Ein falscher Link wird abgelehnt', async ({ page }) => {
     await page.goto('/hochladen/#tests-zzzz')
     await expect(page.getByText('Der Link ist leider ungültig.')).toBeVisible()
+  })
+})
+
+// Signed in as the account of the tests: what it uploads by the link is its own, and the site names it as the one who took the picture.
+test.describe('Album-Link angemeldet', () => {
+  test.beforeEach(async ({ request }) => removeAll(request))
+  test.afterEach(async ({ request }) => removeAll(request))
+
+  test('Nach dem Build nennt die Seite eines über den Link hochgeladenen Fotos das Konto als Urheber, mit einem Link auf seine Seite @build', async ({ page }) => {
+    test.setTimeout(25 * 60_000)
+    await page.goto(`/hochladen/#${albumToken()}`)
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(TEST_ALBUM.name)
+    await page.locator('input[type=file]').setInputFiles(await freshPicture(page, 'Urheber.jpg'))
+    await page.getByRole('button', { name: 'Ja, genau' }).click()
+    const tile = page.locator('li.tile[data-id]')
+    await expect(tile).toHaveCount(1, { timeout: 45_000 })
+    const id = await tile.getAttribute('data-id')
+    expect((await mine(page.request)).map((p) => p.id)).toContain(id)
+
+    // The page of the album appears with the build; the picture has its own page under it.
+    const album = `${SITES.fotos}/album/${TEST_ALBUM.name.toLowerCase()}/`
+    await expect
+      .poll(async () => (await page.request.get(`${album}?${Date.now()}`)).text(), { timeout: 20 * 60_000, intervals: [30_000] })
+      .toContain(`data-id="${id}"`)
+    const html = await (await page.request.get(`${album}?${Date.now()}`)).text()
+    const own = new RegExp(`data-id="${id}"[^>]*>\\s*<a href="([^"]+)"`).exec(html)
+    expect(own?.[1]).toMatch(/^\/album\/tests\/.+-[0-9a-z]{6}\/$/)
+    await page.goto(own[1])
+    const maker = page.locator('dt', { hasText: /^Foto$/ }).locator('xpath=following-sibling::dd[1]').getByRole('link')
+    await expect(maker).toHaveText('Testkonto')
+    await expect(maker).toHaveAttribute('href', PERSON_PAGE)
   })
 })
