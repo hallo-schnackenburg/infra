@@ -128,13 +128,13 @@ module Infra
     end
 
 # The nightly clean-up of the store (the cron trigger of the api Worker, editor/api/src/index.ts cleanUp): its last run, and what that run
-# deleted, from its log line (Workers Logs keep three days, the analytics of the runs a week).
+# deleted, from its log line (Workers Logs keep three days; the analytics of the runs reach less than a week back).
 SWEEP_APP = "api"
 SWEEP_LOG = "clean-up of the store"
 
 def sweep(env)
   script = @config.name(SWEEP_APP, :worker, env)
-  run = @cloudflare.scheduled_runs(script, @now - 7 * 86_400).first
+  run = @cloudflare.scheduled_runs(script, @now - 6 * 86_400).first
   line = run && @cloudflare.log_lines(script, SWEEP_LOG, @now - 3 * 86_400, @now).find { |l| (l[:at] - run[:at]).abs < 600 }
   counts = line && line[:message].match(/(\d+) of (\d+) pictures deleted, (\d+) left/)
   { env: env, script: script, at: run&.dig(:at), status: run&.dig(:status), cpu_ms: run&.dig(:cpu_ms),
@@ -379,7 +379,7 @@ end
     rows = Array(@d[:sweep])
     body = table(["Umgebung", "Worker", "Zuletzt", ["Rechenzeit", "num"], ["Gelöscht", "num"], ["Übrig", "num"]], rows.map do |r|
       next [h(r[:env]), h(r[:script]), [dot("bad", r[:error]), "wrap"], "", "", ""] if r[:error]
-      next [h(r[:env]), h(r[:script]), dot("bad", "kein Lauf in 7 Tagen"), "", "", ""] unless r[:at]
+      next [h(r[:env]), h(r[:script]), dot("bad", "kein Lauf in 6 Tagen"), "", "", ""] unless r[:at]
 
       kind = r[:status] != "success" ? "bad" : (@d[:generated] - r[:at]) > 26 * 3600 ? "warn" : "ok"
       deleted = r[:deleted] ? "#{number(r[:deleted])} von #{number(r[:total])}" : "–"
