@@ -53,6 +53,9 @@ test.describe('Vorschläge', () => {
     const { pull, files } = await suggestionOf(title)
     const news = files.find((file) => file.text.includes(title))
     expect(news.text).toContain('Eine Neuigkeit der Tests.')
+    // Personen legt nur das Team an: das Konto wird weder Person noch Autor.
+    expect(files.some((file) => /type: "?person/.test(file.text))).toBe(false)
+    expect(news.text).not.toContain('authors')
     await closeSuggestion(pull)
   })
 })
