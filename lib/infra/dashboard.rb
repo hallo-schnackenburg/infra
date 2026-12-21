@@ -69,6 +69,16 @@ module Infra
         urls << "#{target[:url].chomp('/')}/api/health" if HEALTH.include?(target[:app])
         page, health = probe(urls)
         target.merge(status: page[:status], ms: page[:ms], health: health&.dig(:status))
+      end + replaced
+    end
+
+    # The sites our apps replace, for comparison: a row of their own ("website (wp)"), in the column of production.
+    def replaced
+      @config.app_names.filter_map do |app|
+        next unless (url = @config.replaces(app))
+
+        page, = probe([url])
+        { app: "#{app} (wp)", env: envs.last, url: url, status: page[:status], ms: page[:ms], health: nil, replaced_by: app }
       end
     end
 
@@ -323,7 +333,7 @@ end
             next "–" unless s
 
             health = s[:health] ? " · /api/health #{dot(http_kind(s[:health]), s[:health])}" : ""
-            %(<a href="#{h(s[:url])}">#{dot(http_kind(s[:status]), s[:status])}</a> <span class="muted">#{s[:ms] ? "#{s[:ms]} ms" : ''}</span>#{health})
+            %(<a href="#{h(s[:url])}">#{dot(http_kind(s[:status]), s[:status])}</a> <span class="muted">#{s[:ms] ? "#{number(s[:ms])} ms" : ''}</span>#{health})
           end]
         end)
         section("Erreichbarkeit", body)

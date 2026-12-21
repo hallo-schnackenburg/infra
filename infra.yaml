@@ -102,3 +102,4 @@ apps:
     pages: schnackenburg-website-%{env}
     host: neu   # until the site replaces the WordPress site at schnackenburg.de; not for search engines until then
     analytics: cc32479c0f474bb2bad57df778906802   # the site at Cloudflare is called schnackenburg.de
+    replaces: https://schnackenburg.de/   # the WordPress site; the dashboard shows its time beside ours

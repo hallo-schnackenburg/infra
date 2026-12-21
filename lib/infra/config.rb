@@ -108,6 +108,9 @@ module Infra
 
     def analytics_hosts(app, env) = [host(app, env), "#{name(app, :pages, env)}.pages.dev"].compact
 
+    # The address of the site an app replaces (infra.yaml `replaces`), or nil.
+    def replaces(app) = apps.fetch(app)["replaces"]
+
     def url(app, env)
       host = host(app, env)
       host && "https://#{host}"

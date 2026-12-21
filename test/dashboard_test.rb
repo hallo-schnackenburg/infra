@@ -77,6 +77,16 @@ class DashboardTest < Minitest::Test
     assert_equal ["https://neu.schnackenburg.de", nil], sites.find { |s| s[:app] == "website" && s[:env] == "production" }.values_at(:url, :health), "website has no /api"
   end
 
+  def test_the_site_an_app_replaces_is_shown_for_comparison_in_the_column_of_production_and_does_not_colour_the_app
+    http = ->(urls) { urls.map { |url| { status: url == "https://schnackenburg.de/" ? 503 : 200, ms: url == "https://schnackenburg.de/" ? 2361 : 40 } } }
+    sites = dashboard(http: http).sites
+    assert_equal [{ app: "website (wp)", env: "production", url: "https://schnackenburg.de/", status: 503, ms: 2361, health: nil, replaced_by: "website" }],
+                 sites.select { |s| s[:replaced_by] }
+    html = Infra::Dashboard.render(dashboard(http: http).collect)
+    assert_match %r{<tr><td>website \(wp\)</td><td>–</td><td><a href="https://schnackenburg.de/"><span class="s bad">503</span></a> <span class="muted">2.361 ms</span></td></tr>}, html
+    assert_match %r{<g class="node ok" [^>]*><rect[^>]*/><text[^>]*>website</text>}, html, "the old site does not make website look broken"
+  end
+
   def test_the_time_shown_is_the_download_of_the_page_on_the_open_connection
     html = Infra::Dashboard.render(dashboard.collect)
     assert_includes html, %(<span class="muted">40 ms</span>)
