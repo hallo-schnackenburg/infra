@@ -1,0 +1,54 @@
+name: e2e
+
+# The end-to-end tests (e2e/): what the sites do, tried against dev in a real browser as the account of the tests. After a deploy to dev (editor, id,
+# photos send the event `deployed` with the app of the schnackenburg-deploy GitHub App) without the scenarios that wait for a build; every night and by
+# hand all of them. Needs the secret TEST_LOGIN_PASSWORD (bin/infra apply --env dev sets it, the same value as the Worker of id on dev).
+on:
+  repository_dispatch:
+    types: [deployed]
+  schedule:
+    - cron: '0 4 * * *'   # after the backup (03:30)
+  workflow_dispatch:
+    inputs:
+      quick:
+        description: 'without the scenarios that wait for a build'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One run at a time: the scenarios share the one account; a deploy during a run waits for it.
+concurrency:
+  group: e2e
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: e2e
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: scenarios
+        run: npm run ${{ (github.event_name == 'repository_dispatch' || inputs.quick) && 'test:quick' || 'test' }}
+        env:
+          TEST_LOGIN_PASSWORD: ${{ secrets.TEST_LOGIN_PASSWORD }}
+          DEPLOYED: ${{ github.event.client_payload.app }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+          retention-days: 14

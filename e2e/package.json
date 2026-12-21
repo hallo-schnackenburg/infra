@@ -1,0 +1,14 @@
+{
+  "name": "schnackenburg-e2e",
+  "private": true,
+  "type": "module",
+  "description": "What the sites of Schnackenburg do, written down as scenarios and tried against dev",
+  "scripts": {
+    "test": "playwright test",
+    "test:quick": "playwright test --grep-invert @build",
+    "list": "playwright test --list"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}
