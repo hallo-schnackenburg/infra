@@ -8,7 +8,7 @@ class PlanTest < Minitest::Test
 
   # Answers what Cloudflare knows: the Pages projects with their domains; records every call.
   class FakeHttp
-    ALL_SECRETS = %w[JWT_PRIVATE_KEY BREVO_API_KEY ANTHROPIC_API_KEY GITHUB_APP_PRIVATE_KEY GITHUB_CLIENT_SECRET SESSION_SECRET WEBHOOK_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY UPLOAD_LINK_SECRET DEV_LOGIN_PASSWORD].freeze
+    ALL_SECRETS = %w[JWT_PRIVATE_KEY BREVO_API_KEY ANTHROPIC_API_KEY GITHUB_APP_PRIVATE_KEY GITHUB_CLIENT_SECRET SESSION_SECRET WEBHOOK_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY UPLOAD_LINK_SECRET DEV_LOGIN_PASSWORD TEST_LOGIN_PASSWORD].freeze
     attr_reader :calls
 
     attr_writer :rum_sites
@@ -38,7 +38,7 @@ class PlanTest < Minitest::Test
 
   class FakeRunner
     Result = Infra::Runner::Result
-    ALL_SECRETS = %w[JWT_PRIVATE_KEY BREVO_API_KEY ANTHROPIC_API_KEY GITHUB_APP_PRIVATE_KEY GITHUB_CLIENT_SECRET SESSION_SECRET WEBHOOK_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY UPLOAD_LINK_SECRET DEV_LOGIN_PASSWORD].freeze
+    ALL_SECRETS = %w[JWT_PRIVATE_KEY BREVO_API_KEY ANTHROPIC_API_KEY GITHUB_APP_PRIVATE_KEY GITHUB_CLIENT_SECRET SESSION_SECRET WEBHOOK_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY UPLOAD_LINK_SECRET DEV_LOGIN_PASSWORD TEST_LOGIN_PASSWORD].freeze
     attr_reader :calls, :stdins, :secret_sets, :variable_sets
 
     def initialize(databases: [], create_out: "created #{UUID}\n", rulesets: {}, branches: [], installations: [], installations_ok: true, secrets: ALL_SECRETS, secrets_ok: true, bulk_ok: true, app_repos: nil, repo_secrets: {}, default_branch: "dev", ruleset_refs: {}, variables: {})
@@ -436,6 +436,19 @@ class PlanTest < Minitest::Test
                   ["hallo-schnackenburg/infra@dev", "S3_ACCESS_KEY_ID"], ["hallo-schnackenburg/infra@dev", "S3_SECRET_ACCESS_KEY"]], sets
     assert_includes runner.calls, ["gh", "api", "-X", "PUT", "repos/hallo-schnackenburg/infra/environments/dev"]
   end
+
+def test_the_end_to_end_tests_get_the_password_of_the_test_sign_in_of_dev_and_production_never_has_it
+  with_secret_files("dev", id: "TEST_LOGIN_PASSWORD=abc123\n")
+  runner = FakeRunner.new(repo_secrets: { "hallo-schnackenburg/infra" => %w[CLOUDFLARE_API_TOKEN] })
+  plan = plan("dev", runner: runner)
+  assert_equal({ "hallo-schnackenburg/infra: TEST_LOGIN_PASSWORD" => :create }, statuses(plan, "e2e"))
+  plan.items.find { |item| item.kind == "e2e" }.action.call
+  assert_includes runner.secret_sets, ["hallo-schnackenburg/infra", "TEST_LOGIN_PASSWORD"]
+  assert_equal "abc123", runner.stdins.last
+  assert_equal({}, statuses(plan("production"), "e2e"))
+  refute_includes @config.secrets("id", "production"), "TEST_LOGIN_PASSWORD"
+  assert_includes @config.secrets("id", "dev"), "TEST_LOGIN_PASSWORD"
+end
 
   def test_the_mail_domain_comes_last
     client, = brevo(domain: { "authenticated" => true, "dns_records" => {} })

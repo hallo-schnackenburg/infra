@@ -56,7 +56,9 @@ apps:
     dev_branch: true
     worker: schnackenburg-id-worker-%{env}
     worker_dir: .
-    secrets: [JWT_PRIVATE_KEY, BREVO_API_KEY]
+    secrets: [JWT_PRIVATE_KEY, BREVO_API_KEY, TEST_LOGIN_PASSWORD]
+    generated_secrets: [TEST_LOGIN_PASSWORD]
+    secrets_in: { TEST_LOGIN_PASSWORD: [dev] }   # the sign-in of the end-to-end tests (e2e/); production must never get it
     pages: schnackenburg-id-%{env}
     d1: schnackenburg-id-%{env}
     host: id

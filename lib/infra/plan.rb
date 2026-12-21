@@ -27,13 +27,14 @@ module Infra
       [:github_apps, %i[github_apps], []],
       [:secrets, %i[secrets], %i[pages d1]],
       [:backup, %i[backup], []],
+      [:e2e, %i[e2e_secrets], %i[secrets]],
       [:analytics, %i[analytics], []],
       [:mail, %i[mail_domain], []],
       [:data_repo, %i[data_repo_clone], []]
     ].freeze
     # What the line of a group is called while apply looks at it.
     LABELS = { pages: "Pages", d1: "D1", rulesets: "Rulesets", repo_secrets: "Actions secrets", dns: "DNS", bucket: "Bucket", github_app: "GitHub App",
-               github_apps: "Other GitHub Apps", secrets: "Worker secrets", mail: "Mail", data_repo: "Data repository", backup: "Backup",
+               github_apps: "Other GitHub Apps", secrets: "Worker secrets", mail: "Mail", data_repo: "Data repository", backup: "Backup", e2e: "End-to-end tests",
                analytics: "Web Analytics" }.freeze
     # What a short-lived environment (pr-<n>, local-<name>) has of its own; the rest of the list belongs to dev and production.
     EPHEMERAL_GROUPS = %i[d1 secrets data_repo].freeze
@@ -857,6 +858,27 @@ module Infra
           @github.set_secret(repo, name, values[name], env: @env)
         end
       end
+    end
+
+    # The end-to-end tests (e2e/ of infra, run by .github/workflows/e2e.yml against dev) sign in at `id` with its TEST_LOGIN_PASSWORD: the same value as
+    # an Actions secret of infra. Only dev has the password; apply makes it with the secrets of the Workers, and copies it on the next run.
+    E2E_SECRET = "TEST_LOGIN_PASSWORD"
+
+    def e2e_secrets
+      return unless @env == "dev" && @config.secrets("id", @env).include?(E2E_SECRET)
+      return add("e2e", :manual, "GitHub Actions secret of the end-to-end tests", "gh is not usable") unless @github
+
+      repo = @config.infra_repo
+      title = "#{repo}: #{E2E_SECRET}"
+      say("GitHub: secrets of #{repo}")
+      return add("e2e", :ok, title) if @github.secret_names(repo).include?(E2E_SECRET)
+
+      file = File.join(@config.worker_dir("id", @root), ".secrets", @env)
+      value = File.exist?(file) ? File.read(file)[/^#{E2E_SECRET}=(\S+)/, 1] : nil
+      # Made by the secrets of the Workers on this run: the next apply copies it.
+      return add("e2e", :manual, title, "#{E2E_SECRET} is not in id/.secrets/#{@env} yet: apply again") unless value
+
+      add("e2e", :create, title, "value of #{E2E_SECRET} from id/.secrets/#{@env}", commands: ["gh secret set #{E2E_SECRET} -R #{repo}"]) { @github.set_secret(repo, E2E_SECRET, value) }
     end
 
     # Web Analytics of the sites that count their page views, production only (no cookies, nothing kept in the browser): the token of the app's
