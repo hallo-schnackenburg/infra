@@ -19,7 +19,26 @@ const html = async (request, url) => {
 }
 const noindex = ({ text, headers }) => /<meta name="robots" content="noindex/.test(text) || /noindex/.test(headers['x-robots-tag'] ?? '')
 
+/** The colour of the icon a page has in the tab. */
+const iconColour = async (request, url) => {
+  const href = /<link rel="icon"[^>]*href="([^"]+)"/.exec((await html(request, url)).text)?.[1]
+  expect(href, 'the page names an icon').toBeTruthy()
+  return /<rect[^>]*fill="(#\w+)"/.exec(await (await request.get(new URL(href, url).href)).text())?.[1]
+}
+
 test.describe('Regeln', () => {
+  for (const [name, url] of Object.entries({ ...DEV, Anmeldung: SITES.id, Editor: SITES.editor })) {
+    test(`${name} hat auf dev ein gelbes Icon im Tab`, async ({ request }) => {
+      expect(await iconColour(request, url)).toBe('#e0a100')
+    })
+  }
+
+  for (const [name, url] of Object.entries({ ...PRODUCTION, Anmeldung: 'https://id.schnackenburg.de' })) {
+    test(`${name} hat in production ein grünes Icon im Tab`, async ({ request }) => {
+      expect(await iconColour(request, url)).toBe('#94b539')
+    })
+  }
+
   for (const [name, url] of Object.entries(PRODUCTION)) {
     test(`${name} zählt in production die Aufrufe der Seiten`, async ({ request }) => {
       expect((await html(request, url)).text).toContain(BEACON)
