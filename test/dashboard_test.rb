@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "socket"
 require_relative "test_helper"
 require_relative "backup_test"
 
@@ -64,7 +65,7 @@ class DashboardTest < Minitest::Test
     @stores = ->(env) { env == "dev" ? { source: source, target: target } : nil }
   end
 
-  def dashboard(runner: FakeRunner.new, plan: nil, http: ->(url) { url.include?("kalender") ? 502 : 200 })
+  def dashboard(runner: FakeRunner.new, plan: nil, http: ->(urls) { urls.map { |url| { status: url.include?("kalender") ? 502 : 200, ms: url.end_with?("/api/health") ? 7 : 40, first_ms: 120 } } })
     Infra::Dashboard.new(@config, "/root", runner: runner, cloudflare: FakeCloudflare.new, stores: @stores, plan: plan, http: http, now: NOW)
   end
 
@@ -74,6 +75,42 @@ class DashboardTest < Minitest::Test
     assert_equal ["https://kalender.schnackenburg.de", 502, 502], [calendar[:url], calendar[:status], calendar[:health]]
     assert_nil sites.find { |s| s[:app] == "id" }[:health]
     assert_equal ["https://neu.schnackenburg.de", nil], sites.find { |s| s[:app] == "website" && s[:env] == "production" }.values_at(:url, :health), "website has no /api"
+  end
+
+  def test_the_time_shown_is_that_of_the_open_connection_and_the_first_one_is_in_the_title
+    html = Infra::Dashboard.render(dashboard.collect)
+    assert_includes html, %(<span class="muted" title="mit Verbindungsaufbau 120 ms">40 ms</span>)
+    refute_includes html, ">7 ms<", "the time of /api/health is not shown"
+  end
+
+  # A server on this machine that counts connections and requests: the probe opens one connection per host, asks the first address once to
+  # open it, then every address again; the time shown is that of the second request.
+  def test_the_probe_asks_over_one_connection_and_times_the_request_on_the_open_one
+    server = TCPServer.new("127.0.0.1", 0)
+    connections = 0
+    paths = []
+    thread = Thread.new do
+      loop do
+        client = server.accept
+        connections += 1
+        Thread.new(client) do |c|
+          while (line = c.gets)
+            paths << line.split[1]
+            nil while (header = c.gets) && header != "\r\n"
+            c.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok")
+          end
+          c.close
+        end
+      end
+    end
+    ticks = [0.0, 0.25, 1.0, 1.04, 2.0, 2.01].each
+    base = "http://127.0.0.1:#{server.addr[1]}"
+    result = dashboard(http: nil).send(:net_probe, ["#{base}/", "#{base}/api/health"], clock: -> { ticks.next })
+    assert_equal [{ status: 200, ms: 40, first_ms: 250 }, { status: 200, ms: 10, first_ms: nil }], result
+    assert_equal [1, ["/", "/", "/api/health"]], [connections, paths]
+  ensure
+    thread&.kill
+    server&.close
   end
 
   def test_an_address_that_does_not_answer_is_named_by_its_error
