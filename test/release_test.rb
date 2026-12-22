@@ -62,11 +62,12 @@ class ReleaseTest < Minitest::Test
   end
 
   def test_an_open_pull_request_is_taken
-    rules = [["pr list", ok("9\n")], ["pr checks", ok(JSON.generate(PASSED))], ["pr merge", ok], ["pr view", ok("abc\n")],
+    rules = [["--jq .ahead_by", ok("1\n")], ["pr list", ok("9\n")], ["pr checks", ok(JSON.generate(PASSED))], ["pr merge", ok], ["pr view", ok("abc\n")],
              ["run list", ok(JSON.generate([{ "status" => "completed", "conclusion" => "success", "url" => "u" }]))]]
     release(rules).run("id")
     refute(@runner.calls.any? { |c| c[1..2] == %w[pr create] })
     assert_includes @runner.calls, ["gh", "pr", "merge", "9", "--repo", "hallo-schnackenburg/id", "--merge"]
+    assert_includes @said.string, "✓ Pull request #9 (1 commit)"
   end
 
   def test_nothing_new_on_dev_stops_before_a_pull_request_is_made
@@ -75,7 +76,7 @@ class ReleaseTest < Minitest::Test
   end
 
   def test_a_failed_check_stops_and_nothing_is_merged
-    rules = [["pr list", ok("9\n")], ["pr checks", pending([{ "name" => "test", "bucket" => "fail" }, { "name" => "from-dev", "bucket" => "pass" }])]]
+    rules = [["--jq .ahead_by", ok("1\n")], ["pr list", ok("9\n")], ["pr checks", pending([{ "name" => "test", "bucket" => "fail" }, { "name" => "from-dev", "bucket" => "pass" }])]]
     error = assert_raises(Infra::Release::Error) { release(rules).run("editor") }
     assert_includes error.message, "the check test failed"
     assert_includes error.message, "pull/9/checks"
@@ -84,14 +85,14 @@ class ReleaseTest < Minitest::Test
   end
 
   def test_checks_that_never_finish_time_out
-    rules = [["pr list", ok("9\n")], ["pr checks", pending([{ "name" => "test", "bucket" => "pending" }])]]
+    rules = [["--jq .ahead_by", ok("1\n")], ["pr list", ok("9\n")], ["pr checks", pending([{ "name" => "test", "bucket" => "pending" }])]]
     error = assert_raises(Infra::Release::Error) { release(rules, timeout: 30).run("editor") }
     assert_includes error.message, "did not finish in 0 minutes"
     assert_equal [10, 10, 10], @sleeps
   end
 
   def test_a_failed_deploy_names_the_run
-    rules = [["pr list", ok("9\n")], ["pr checks", ok(JSON.generate(PASSED))], ["pr merge", ok], ["pr view", ok("abc\n")],
+    rules = [["--jq .ahead_by", ok("1\n")], ["pr list", ok("9\n")], ["pr checks", ok(JSON.generate(PASSED))], ["pr merge", ok], ["pr view", ok("abc\n")],
              ["run list", ok(JSON.generate([{ "status" => "completed", "conclusion" => "failure", "url" => "https://github.com/x/runs/2" }]))]]
     error = assert_raises(Infra::Release::Error) { release(rules).run("editor") }
     assert_includes error.message, "deploy of production failed (failure): https://github.com/x/runs/2"
@@ -103,7 +104,7 @@ class ReleaseTest < Minitest::Test
   end
 
   def test_a_failing_gh_call_is_raised_with_its_message
-    rules = [["pr list", Result.new(out: "", err: "gh: Could not resolve to a Repository (HTTP 404)", ok: false)]]
+    rules = [["--jq .ahead_by", Result.new(out: "", err: "gh: Could not resolve to a Repository (HTTP 404)", ok: false)]]
     assert_includes assert_raises(Infra::Release::Error) { release(rules).run("editor") }.message, "HTTP 404"
   end
 end
