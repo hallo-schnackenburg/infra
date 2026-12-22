@@ -1,15 +1,11 @@
-// Rules of CLAUDE.md that can be seen from outside: who counts page views, what search engines may index, what exists only on dev.
-// Only reads, also of production.
+// Rules of CLAUDE.md that can be seen from outside: who counts page views, what search engines may index, what exists only on test.
+// Only reads, on dev and in production too.
 import { expect, test } from '@playwright/test'
-import { SITES } from '../support.js'
+import { DEV, PRODUCTION, SITES } from '../support.js'
 
-const PRODUCTION = {
-  Fotos: 'https://fotos.schnackenburg.de',
-  News: 'https://news.schnackenburg.de',
-  Kalender: 'https://kalender.schnackenburg.de',
-  Website: 'https://neu.schnackenburg.de',
-}
-const DEV = { Fotos: SITES.fotos, News: SITES.news, Kalender: SITES.kalender, Website: SITES.website }
+const CLIENTS = { Fotos: 'fotos', News: 'news', Kalender: 'kalender', Website: 'website' }
+const ALL = { ...CLIENTS, Anmeldung: 'id', Editor: 'editor' }
+const COLOURS = [['test', SITES, 'rotes', '#c8372d'], ['dev', DEV, 'gelbes', '#e0a100'], ['production', PRODUCTION, 'grünes', '#94b539']]
 const BEACON = 'static.cloudflareinsights.com/beacon'
 
 const html = async (request, url) => {
@@ -27,50 +23,50 @@ const iconColour = async (request, url) => {
 }
 
 test.describe('Regeln', () => {
-  for (const [name, url] of Object.entries({ ...DEV, Anmeldung: SITES.id, Editor: SITES.editor })) {
-    test(`${name} hat auf dev ein gelbes Icon im Tab`, async ({ request }) => {
-      expect(await iconColour(request, url)).toBe('#e0a100')
-    })
+  for (const [where, sites, colour, hex] of COLOURS) {
+    for (const [name, site] of Object.entries(ALL)) {
+      test(`${name} hat ein ${colour} Icon im Tab (${where})`, async ({ request }) => {
+        expect(await iconColour(request, sites[site])).toBe(hex)
+      })
+    }
   }
 
-  for (const [name, url] of Object.entries({ ...PRODUCTION, Anmeldung: 'https://id.schnackenburg.de' })) {
-    test(`${name} hat in production ein grünes Icon im Tab`, async ({ request }) => {
-      expect(await iconColour(request, url)).toBe('#94b539')
-    })
-  }
-
-  for (const [name, url] of Object.entries(PRODUCTION)) {
+  for (const [name, site] of Object.entries(CLIENTS)) {
     test(`${name} zählt in production die Aufrufe der Seiten`, async ({ request }) => {
-      expect((await html(request, url)).text).toContain(BEACON)
+      expect((await html(request, PRODUCTION[site])).text).toContain(BEACON)
     })
   }
 
-  for (const [name, url] of Object.entries(DEV)) {
-    test(`${name} zählt auf dev nichts und ist nicht für Suchmaschinen`, async ({ request }) => {
-      const page = await html(request, url)
-      expect(page.text).not.toContain(BEACON)
-      expect(noindex(page)).toBe(true)
-    })
+  for (const [where, sites] of [['test', SITES], ['dev', DEV]]) {
+    for (const [name, site] of Object.entries(CLIENTS)) {
+      test(`${name} zählt nichts und ist nicht für Suchmaschinen (${where})`, async ({ request }) => {
+        const page = await html(request, sites[site])
+        expect(page.text).not.toContain(BEACON)
+        expect(noindex(page)).toBe(true)
+      })
+    }
   }
 
   test('Die Seite zum Hochladen zählt auch in production nichts, denn ihr Geheimnis steht in der Adresse', async ({ request }) => {
-    const page = await html(request, `${PRODUCTION.Fotos}/hochladen/`)
+    const page = await html(request, `${PRODUCTION.fotos}/hochladen/`)
     expect(page.text).not.toContain(BEACON)
     expect(noindex(page)).toBe(true)
   })
 
   test('Die neue Website ist auch in production noch nicht für Suchmaschinen', async ({ request }) => {
-    expect(noindex(await html(request, PRODUCTION.Website))).toBe(true)
+    expect(noindex(await html(request, PRODUCTION.website))).toBe(true)
   })
 
   test('Die Fotos in production sind für Suchmaschinen', async ({ request }) => {
-    expect(noindex(await html(request, PRODUCTION.Fotos))).toBe(false)
+    expect(noindex(await html(request, PRODUCTION.fotos))).toBe(false)
   })
 
-  test('Die Anmeldung für die Tests gibt es nur auf dev', async ({ request }) => {
-    const answer = await request.post('https://id.schnackenburg.de/test-login', { form: { password: 'x' }, maxRedirects: 0 })
-    expect(answer.status()).toBe(404)
-  })
+  for (const [where, sites] of [['dev', DEV], ['production', PRODUCTION]]) {
+    test(`Die Anmeldung für die Tests gibt es nicht (${where})`, async ({ request }) => {
+      const answer = await request.post(`${sites.id}/test-login`, { form: { password: 'x' }, maxRedirects: 0 })
+      expect(answer.status()).toBe(404)
+    })
+  }
 
   test('Eine Adresse, die es nicht gibt, bekommt die eigene Seite „Seite nicht gefunden“ mit dem Status 404', async ({ page }) => {
     const response = await page.goto(`${SITES.fotos}/gibt-es-nicht-${Date.now()}/`)

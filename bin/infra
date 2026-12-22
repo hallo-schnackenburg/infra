@@ -14,11 +14,12 @@ end
 
 USAGE = <<~TEXT
   Usage: bin/infra check|generate [--root DIR]
-         bin/infra apply --env dev|production|pr-<number>|local-<name> [--root DIR] [--dry-run] [--only APP,APP]
+         bin/infra apply --env dev|test|production|pr-<number>|local-<name> [--root DIR] [--dry-run] [--only APP,APP]
          bin/infra destroy --env pr-<number>|local-<name> [--root DIR] [--dry-run] [--only APP,APP]
          bin/infra prune [--root DIR] [--dry-run]
          bin/infra release editor|id
          bin/infra deploy-app
+         bin/infra editor-app --env dev|test|production
          bin/infra wrangler --app APP --env pr-<number>|local-<name> [--root DIR]
          bin/infra backup --env dev|production [--dry-run] [--allow-removals]
          bin/infra restore photos|accounts|data --env dev|production [--dry-run] [--date YYYY-MM-DD]
@@ -42,6 +43,8 @@ USAGE = <<~TEXT
     deploy-app  makes the GitHub App the workflows deploy with (schnackenburg-deploy) through GitHub's manifest flow: opens a page, you press
               "Create GitHub App" once at GitHub; id and private key go to .secrets/ and `apply` sets them as Actions secrets of the repositories.
               Then install the app in both organizations (the links are shown).
+    editor-app  makes the GitHub App of the editor of an environment the same way (one click); the client id goes into the wrangler files of the two
+              Workers of the editor, the secrets into their .secrets/<env>. Then install the app on the data repository (the link is shown).
     wrangler  writes the wrangler file of a short-lived environment for an app (wrangler.<env>.toml next to its wrangler.toml, made of [env.dev])
               and prints its path; deploy with `wrangler deploy -c <path>`. Apps with a D1 database need `apply --env <env>` first.
     backup    copies an environment to its bucket at Scaleway (infra.yaml `backup`): the files of the photo bucket that are not there yet
@@ -204,8 +207,8 @@ when "dashboard"
   system("open", out) if $stdout.tty? && RUBY_PLATFORM.include?("darwin")
 when "backup", "restore"
   config = Infra::Config.load
-  unless env && config.env_names.include?(env)
-    warn "--env #{config.env_names.join('|')} is needed"
+  unless env && config.watched_env_names.include?(env)
+    warn "--env #{config.watched_env_names.join('|')} is needed"
     exit 2
   end
   part = arguments[1]
@@ -270,6 +273,25 @@ when "deploy-app"
   puts "Made #{made['slug']} (id and private key are in #{secrets}). Install it on both organizations (hallo-schnackenburg, hallo-schnackenburg-dev), on all repositories:"
   app.send(:install_links, made).each { |link| puts "  #{link}" }
   puts "Then run bin/infra apply --env dev: it sets the secrets of the repositories."
+when "editor-app"
+  config = Infra::Config.load
+  unless env && config.env_names.include?(env)
+    warn "--env #{config.env_names.join('|')} is needed"
+    exit 2
+  end
+  if Infra::GitHub.new(Infra::Runner.new).installation(config.org, config.github_app(env))
+    warn "The app #{config.github_app(env)} is made and installed already."
+    exit 1
+  end
+  app = Infra::EditorApp.new(config, root, env, opener: ->(url) { system("open", url) })
+  begin
+    made = app.run
+  rescue Infra::DeployApp::Error => e
+    abort e.message
+  end
+  puts "Made #{made['slug']}. Install it on #{config.data_repo_slug(env)} (Only select repositories):"
+  puts "  https://github.com/apps/#{made['slug']}/installations/new"
+  puts "Then run bin/infra apply --env #{env}."
 when "wrangler"
   config = Infra::Config.load
   unless app && env && config.apps.key?(app) && config.ephemeral?(env)

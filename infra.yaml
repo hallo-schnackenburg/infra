@@ -1,6 +1,6 @@
 # The one place where the names of the infrastructure are decided: the environments, the apps and what they are called there.
 # `bin/infra check` compares every file that carries one of these names with this file; nothing else in the repositories is the truth about a name.
-# `%{env}` is the name of the environment: dev, production, and the short-lived ones pr-<number> (a pull request) and local-<name> (a developer); those
+# `%{env}` is the name of the environment: dev, test, production, and the short-lived ones pr-<number> (a pull request) and local-<name> (a developer); those
 # get their own Worker, D1 database and data repository where a pull request changes them, and are taken down again with `bin/infra destroy`. A host is `<host>.<domain of the environment>`.
 
 org: hallo-schnackenburg
@@ -25,13 +25,21 @@ github_app: schnackenburg-editor-%{env}   # the slug of the GitHub App of the ed
 # `bin/infra apply` adds the missing ones to the installation (the apps themselves are made by hand on GitHub).
 github_apps:
   actions-sync-across-consumers:
-    repos: [database-dev, database-production]
+    repos: [database-dev, database-test, database-production]
   build-and-deployment-dispatch:
-    repos: [database-dev, database-production, news, calendar, photos, website]
+    repos: [database-dev, database-test, database-production, news, calendar, photos, website]
 
+# The Actions secrets of the organization that a data repository needs (its workflow validate.yml): `apply` gives them to the one it makes.
+data_repo_secrets: [CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, DISPATCH_APP_ID, DISPATCH_APP_PRIVATE_KEY]
+
+# `test` belongs to the end-to-end tests (e2e/): nobody works there, its data are made up (e2e/data) and set back before every run. The same code as
+# dev. `watched: false`: not in the dashboard, no backup.
 environments:
   dev:
     domain: dev.schnackenburg.de
+  test:
+    domain: test.schnackenburg.de
+    watched: false
   production:
     domain: schnackenburg.de
 
@@ -57,8 +65,8 @@ apps:
     worker: schnackenburg-id-worker-%{env}
     worker_dir: .
     secrets: [JWT_PRIVATE_KEY, BREVO_API_KEY, TEST_LOGIN_PASSWORD]
-    generated_secrets: [TEST_LOGIN_PASSWORD]
-    secrets_in: { TEST_LOGIN_PASSWORD: [dev] }   # the sign-in of the end-to-end tests (e2e/); production must never get it
+    generated_secrets: [TEST_LOGIN_PASSWORD, JWT_PRIVATE_KEY]
+    secrets_in: { TEST_LOGIN_PASSWORD: [test], BREVO_API_KEY: [dev, production] }   # the sign-in of the end-to-end tests (e2e/), only in test; test sends no mails
     pages: schnackenburg-id-%{env}
     d1: schnackenburg-id-%{env}
     host: id
@@ -70,6 +78,7 @@ apps:
     worker_dir: server
     secrets: [ANTHROPIC_API_KEY, GITHUB_CLIENT_SECRET, SESSION_SECRET, WEBHOOK_SECRET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, UPLOAD_LINK_SECRET]
     generated_secrets: [SESSION_SECRET, UPLOAD_LINK_SECRET]   # UPLOAD_LINK_SECRET has the same value in `api`
+    secrets_in: { ANTHROPIC_API_KEY: [dev, production] }   # no assistant in test
     pages: schnackenburg-editor-%{env}
     host: editor
   api:   # what the sites let their visitors do (pictures API, suggestions); lives in the repository of the editor

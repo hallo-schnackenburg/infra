@@ -2,10 +2,11 @@
   "name": "schnackenburg-e2e",
   "private": true,
   "type": "module",
-  "description": "What the sites of Schnackenburg do, written down as scenarios and tried against dev",
+  "description": "What the sites of Schnackenburg do, written down as scenarios and tried against test",
   "scripts": {
     "test": "playwright test",
     "test:quick": "playwright test --grep-invert @build",
+    "reset": "node data.js",
     "list": "playwright test --list"
   },
   "devDependencies": {

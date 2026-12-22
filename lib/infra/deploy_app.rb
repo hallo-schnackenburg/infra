@@ -90,13 +90,21 @@ module Infra
       raise Error, "GitHub did not give the app (#{status})" unless status == 201
 
       app = JSON.parse(body)
-      FileUtils.mkdir_p(@dir)
-      write(FILES[:id], "#{app.fetch('id')}\n")
-      write(FILES[:key], app.fetch("pem"))
+      keep(app)
       app
     end
 
     private
+
+    def name = NAME
+
+    def manifest(redirect) = self.class.manifest(@org, redirect)
+
+    def keep(app)
+      FileUtils.mkdir_p(@dir)
+      write(FILES[:id], "#{app.fetch('id')}\n")
+      write(FILES[:key], app.fetch("pem"))
+    end
 
     def write(name, text)
       path = File.join(@dir, name)
@@ -110,9 +118,9 @@ module Infra
     end
 
     def form(redirect)
-      manifest = JSON.generate(self.class.manifest(@org, redirect)).gsub("&", "&amp;").gsub('"', "&quot;")
+      manifest = JSON.generate(manifest(redirect)).gsub("&", "&amp;").gsub('"', "&quot;")
       <<~HTML
-        <!doctype html><meta charset="utf-8"><title>#{NAME}</title>
+        <!doctype html><meta charset="utf-8"><title>#{name}</title>
         <form id="f" method="post" action="https://github.com/organizations/#{@org}/settings/apps/new?state=#{@state}">
           <input type="hidden" name="manifest" value="#{manifest}">
           <button>Create GitHub App</button>

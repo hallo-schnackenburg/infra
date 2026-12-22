@@ -41,7 +41,9 @@ class PlanTest < Minitest::Test
     ALL_SECRETS = %w[JWT_PRIVATE_KEY BREVO_API_KEY ANTHROPIC_API_KEY GITHUB_APP_PRIVATE_KEY GITHUB_CLIENT_SECRET SESSION_SECRET WEBHOOK_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY UPLOAD_LINK_SECRET DEV_LOGIN_PASSWORD TEST_LOGIN_PASSWORD].freeze
     attr_reader :calls, :stdins, :secret_sets, :variable_sets
 
-    def initialize(databases: [], create_out: "created #{UUID}\n", rulesets: {}, branches: [], installations: [], installations_ok: true, secrets: ALL_SECRETS, secrets_ok: true, bulk_ok: true, app_repos: nil, repo_secrets: {}, default_branch: "dev", ruleset_refs: {}, variables: {}, files: [])
+    def initialize(databases: [], create_out: "created #{UUID}\n", rulesets: {}, branches: [], installations: [], installations_ok: true, secrets: ALL_SECRETS, secrets_ok: true, bulk_ok: true, app_repos: nil, repo_secrets: {}, default_branch: "dev", ruleset_refs: {}, variables: {}, files: [], missing_repos: [], org_secret_repos: nil)
+      @missing_repos = missing_repos
+      @org_secret_repos = org_secret_repos
       @files = files
       @variables = variables
       @variable_sets = []
@@ -85,6 +87,13 @@ class PlanTest < Minitest::Test
       in ["gh", "api", %r{\Auser/installations/\d+/repositories\z}, "--paginate", "--jq", _]
         Result.new(out: (@app_repos || []).join("\n"), err: @app_repos ? "" : "gh: needs a GitHub App user token (HTTP 403)", ok: !@app_repos.nil?)
       in ["gh", "api", %r{\Arepos/[^/]+/[^/]+\z}, "--jq", ".id"] then Result.new(out: "42\n", err: "", ok: true)
+      in ["npm", "run", "--silent", "generate-key"] then Result.new(out: %({"kty":"EC"}\n), err: "", ok: true)
+      in ["gh", "api", %r{\Arepos/[^/]+/[^/]+\z} => path, "--jq", ".full_name"]
+        there = !@missing_repos.include?(path.delete_prefix("repos/"))
+        Result.new(out: "", err: there ? "" : "gh: Not Found (HTTP 404)", ok: there)
+      in ["gh", "api", %r{\Aorgs/.+/actions/secrets/\w+\z}, "--jq", _] then Result.new(out: @org_secret_repos ? "selected\n" : "all\n", err: "", ok: true)
+      in ["gh", "api", %r{\Aorgs/.+/actions/secrets/\w+/repositories\z}, *] then Result.new(out: @org_secret_repos.join("\n"), err: "", ok: true)
+      in ["gh", "api", "-X", "PUT", %r{\Aorgs/.+/actions/secrets/\w+/repositories/\d+\z}] | ["gh", "api", "-X", "POST", %r{\Aorgs/.+/repos\z}, *] then Result.new(out: "", err: "", ok: true)
       in ["gh", "secret", "list", "-R", repo, "--env", env, "--json", "name", "--jq", _] then Result.new(out: @repo_secrets.fetch("#{repo}@#{env}", []).join("\n"), err: "", ok: true)
       in ["gh", "secret", "set", name, "-R", repo, "--env", env]
         @stdins << stdin
@@ -266,9 +275,10 @@ class PlanTest < Minitest::Test
     end
     attr_reader :settings, :calls
 
-    def initialize(settings, status: 404, cors: 200, cors_set: false)
+    def initialize(settings, status: 404, cors: 200, cors_set: false, public: true)
       @settings = settings
       @cors_set = cors_set
+      @public = public
       @status = status
       @cors = cors
       @calls = []
@@ -278,6 +288,13 @@ class PlanTest < Minitest::Test
     def bucket_status = @status
 
     def cors_matches?(_origins) = @cors_set
+
+    def public? = @public
+
+    def publish
+      @calls << [:publish]
+      200
+    end
 
     def create_bucket
       @calls << [:create_bucket]
@@ -441,32 +458,53 @@ class PlanTest < Minitest::Test
     assert_includes runner.calls, ["gh", "api", "-X", "PUT", "repos/hallo-schnackenburg/infra/environments/dev"]
   end
 
-def test_the_end_to_end_tests_get_their_secrets_and_their_album_in_dev_and_production_never_has_the_test_sign_in
-  with_secret_files("dev", id: "TEST_LOGIN_PASSWORD=abc123\n")
-  Fixture.write(@root, "editor/api/.secrets/dev", "UPLOAD_LINK_SECRET=link456\n")
-  runner = FakeRunner.new(repo_secrets: { "hallo-schnackenburg/infra" => %w[CLOUDFLARE_API_TOKEN DEPLOY_APP_ID] })
-  plan = plan("dev", runner: runner)
-  album = "hallo-schnackenburg/database-dev: album Tests"
-  assert_equal({ "hallo-schnackenburg/infra: TEST_LOGIN_PASSWORD" => :create, "hallo-schnackenburg/infra: UPLOAD_LINK_SECRET" => :create,
-                 "hallo-schnackenburg/infra: DEPLOY_APP_ID" => :ok, "hallo-schnackenburg/infra: DEPLOY_APP_PRIVATE_KEY" => :create, album => :create }, statuses(plan, "e2e"))
-  plan.items.select { |item| item.kind == "e2e" && item.status == :create }.each { |item| item.action.call }
-  sets = runner.secret_sets.select { |repo, _| repo == "hallo-schnackenburg/infra" }.map(&:last)
-  assert_equal %w[TEST_LOGIN_PASSWORD UPLOAD_LINK_SECRET DEPLOY_APP_PRIVATE_KEY], sets
-  assert_equal %w[abc123 link456 pem], runner.stdins.first(3)
-  put = runner.calls.find { |call| call[0, 4] == ["gh", "api", "-X", "PUT"] && call[4].include?("/contents/") }
-  assert_equal "repos/hallo-schnackenburg/database-dev/contents/folders/s/t/0000000000000000000000test.yaml", put[4]
-  body = JSON.parse(runner.stdins.last)
-  assert_equal "Album Tests", body["message"]
-  yaml = YAML.safe_load(Base64.decode64(body["content"]))
-  assert_equal({ "id" => "0000000000000000000000test", "type" => "folder:album", "of" => "object", "name" => "Tests", "upload" => true, "upload_links" => [{ "version" => "e2e" }] }, yaml)
+  def test_the_end_to_end_tests_get_their_secrets_in_the_environment_test_and_nothing_else_has_the_test_sign_in
+    with_secret_files("test", id: "TEST_LOGIN_PASSWORD=abc123\n")
+    Fixture.write(@root, "editor/api/.secrets/test", "UPLOAD_LINK_SECRET=link456\n")
+    repo = "hallo-schnackenburg/infra"
+    runner = FakeRunner.new(repo_secrets: { repo => %w[CLOUDFLARE_API_TOKEN DEPLOY_APP_ID] })
+    plan = plan("test", runner: runner)
+    assert_equal({ "#{repo} (test): TEST_LOGIN_PASSWORD" => :create, "#{repo} (test): UPLOAD_LINK_SECRET" => :create,
+                   "#{repo}: DEPLOY_APP_ID" => :ok, "#{repo}: DEPLOY_APP_PRIVATE_KEY" => :create }, statuses(plan, "e2e"))
+    plan.items.select { |item| item.kind == "e2e" && item.status == :create }.each { |item| item.action.call }
+    assert_equal [["#{repo}@test", "TEST_LOGIN_PASSWORD"], ["#{repo}@test", "UPLOAD_LINK_SECRET"], [repo, "DEPLOY_APP_PRIVATE_KEY"]], runner.secret_sets
+    assert_equal %w[abc123 link456 pem], runner.stdins.first(3)
 
-  there = FakeRunner.new(repo_secrets: { "hallo-schnackenburg/infra" => %w[TEST_LOGIN_PASSWORD UPLOAD_LINK_SECRET DEPLOY_APP_ID DEPLOY_APP_PRIVATE_KEY] },
-                         files: ["hallo-schnackenburg/database-dev/contents/folders/s/t/0000000000000000000000test.yaml"])
-  assert_equal [:ok], statuses(plan("dev", runner: there), "e2e").values.uniq
-  assert_equal({}, statuses(plan("production"), "e2e"))
-  refute_includes @config.secrets("id", "production"), "TEST_LOGIN_PASSWORD"
-  assert_includes @config.secrets("id", "dev"), "TEST_LOGIN_PASSWORD"
-end
+    there = FakeRunner.new(repo_secrets: { "#{repo}@test" => %w[TEST_LOGIN_PASSWORD UPLOAD_LINK_SECRET], repo => %w[DEPLOY_APP_ID DEPLOY_APP_PRIVATE_KEY] })
+    assert_equal [:ok], statuses(plan("test", runner: there), "e2e").values.uniq
+    %w[dev production].each do |env|
+      assert_equal({}, statuses(plan(env), "e2e"))
+      refute_includes @config.secrets("id", env), "TEST_LOGIN_PASSWORD"
+    end
+    assert_includes @config.secrets("id", "test"), "TEST_LOGIN_PASSWORD"
+  end
+
+  def test_a_data_repository_is_made_and_may_use_the_secrets_of_the_organization
+    runner = FakeRunner.new(missing_repos: ["hallo-schnackenburg/database-test"], org_secret_repos: %w[database-dev])
+    plan = plan("test", runner: runner)
+    assert_equal [:create], statuses(plan, "data").values.uniq
+    assert_equal 5, statuses(plan, "data").size
+    plan.items.select { |item| item.kind == "data" }.each { |item| item.action.call }
+    assert(runner.calls.any? { |c| c[0..4] == ["gh", "api", "-X", "POST", "orgs/hallo-schnackenburg/repos"] && c.include?("name=database-test") && c.none?("private=true") })
+    assert_includes runner.calls, ["gh", "api", "-X", "PUT", "orgs/hallo-schnackenburg/actions/secrets/DISPATCH_APP_ID/repositories/42"]
+    assert_equal [:ok], statuses(plan("dev", runner: FakeRunner.new(org_secret_repos: %w[database-dev])), "data").values.uniq
+    assert_equal [:ok], statuses(plan("dev"), "data").values.uniq # secrets for all repositories
+  end
+
+  def test_what_nobody_watches_has_no_backup
+    assert_equal({}, statuses(plan("test"), "backup"))
+    refute_empty statuses(plan("dev"), "backup")
+    assert_equal %w[dev production], @config.watched_env_names
+  end
+
+  def test_the_signing_key_of_id_is_made_as_id_makes_it
+    runner = FakeRunner.new(secrets: FakeRunner::ALL_SECRETS - %w[JWT_PRIVATE_KEY])
+    item = plan("test", runner: runner).items.find { |i| i.kind == "secret" && i.title == "schnackenburg-id-worker-test" }
+    FileUtils.mkdir_p(File.join(@root, "id/.secrets"))
+    item.action.call
+    assert_includes File.read(File.join(@root, "id/.secrets/test")), %(JWT_PRIVATE_KEY={"kty":"EC"})
+    assert_equal({ "JWT_PRIVATE_KEY" => %({"kty":"EC"}) }, JSON.parse(runner.stdins.last))
+  end
 
   def with_secret_files(env, editor: nil, id: nil)
     Fixture.write(@root, "editor/server/.secrets/#{env}", editor) if editor
@@ -632,7 +670,7 @@ end
     assert_equal :create, statuses(plan, "bucket")["schnackenburg-database-dev"]
     assert_equal({ endpoint: "https://nbg1.your-objectstorage.com", bucket: "schnackenburg-database-dev", access_key_id: "abc", secret_access_key: "def" }, made.settings)
     plan.items.find { |i| i.kind == "bucket" }.action.call
-    assert_equal [[:create_bucket], [:put_cors, ["https://editor.dev.schnackenburg.de", "https://fotos.dev.schnackenburg.de"]]], made.calls.map { |c| c.first(2) }.map { |c| c.size == 1 ? c : [c[0], c[1]] }
+    assert_equal [[:create_bucket], [:publish], [:put_cors, ["https://editor.dev.schnackenburg.de", "https://fotos.dev.schnackenburg.de"]]], made.calls.map { |c| c.first(2) }.map { |c| c.size == 1 ? c : [c[0], c[1]] }
   end
 
   def test_an_existing_bucket_only_gets_its_cors_rules
@@ -640,7 +678,13 @@ end
     made = nil
     plan = plan("dev", s3: ->(settings) { made = FakeS3.new(settings, status: 200) })
     plan.items.find { |i| i.kind == "bucket" }.action.call
-    assert_equal [:put_cors], made.calls.map(&:first)
+    assert_equal %i[publish put_cors], made.calls.map(&:first)
+  end
+
+  def test_a_private_bucket_is_made_public
+    write_keys("S3_ACCESS_KEY_ID=abc\nS3_SECRET_ACCESS_KEY=def\n")
+    plan = plan("dev", s3: ->(settings) { FakeS3.new(settings, status: 200, cors_set: true, public: false) })
+    assert_equal :create, statuses(plan, "bucket")["schnackenburg-database-dev"]
   end
 
   def test_a_bucket_with_the_right_cors_rules_is_ok
@@ -862,13 +906,13 @@ end
     [plan("dev", runner: runner).items.find { |i| i.title == "GitHub App #{slug}" }, runner]
   end
 
-  ACTIONS_SYNC_REPOS = %w[database-dev database-production].freeze
+  ACTIONS_SYNC_REPOS = %w[database-dev database-test database-production].freeze
 
   def test_another_app_that_is_not_installed_is_left_to_the_person
     item, = other_app("actions-sync-across-consumers")
     assert_equal :manual, item.status
     assert_includes item.detail, "https://github.com/apps/actions-sync-across-consumers"
-    assert_includes item.detail, "database-dev, database-production"
+    assert_includes item.detail, "database-dev, database-test, database-production"
   end
 
   def test_an_app_on_all_repositories_is_ok
@@ -884,18 +928,18 @@ end
   def test_only_the_missing_repositories_are_added
     item, runner = other_app("actions-sync-across-consumers", installations: [selected_app("actions-sync-across-consumers")], app_repos: ["database-dev"])
     assert_equal :create, item.status
-    assert_equal "adds database-production", item.detail
+    assert_equal "adds database-test, database-production", item.detail
     item.action.call
     assert_includes runner.calls, ["gh", "api", "-X", "PUT", "user/installations/7/repositories/42"]
-    assert_equal 1, runner.calls.count { |c| c[0..3] == ["gh", "api", "-X", "PUT"] }
+    assert_equal 2, runner.calls.count { |c| c[0..3] == ["gh", "api", "-X", "PUT"] }
   end
 
   def test_when_gh_cannot_tell_which_repositories_are_there_all_are_added
     item, runner = other_app("actions-sync-across-consumers", installations: [selected_app("actions-sync-across-consumers")])
     assert_equal :create, item.status
-    assert_includes item.detail, "adds database-dev, database-production (cannot tell"
+    assert_includes item.detail, "adds database-dev, database-test, database-production (cannot tell"
     item.action.call
-    assert_equal 2, runner.calls.count { |c| c[0..3] == ["gh", "api", "-X", "PUT"] }
+    assert_equal 3, runner.calls.count { |c| c[0..3] == ["gh", "api", "-X", "PUT"] }
   end
 
   def test_the_apps_are_looked_at_in_the_first_environment_only

@@ -42,7 +42,19 @@ class S3Test < Minitest::Test
     http = FakeHttp.new(400, 200)
     assert_equal 200, s3(http).create_bucket
     assert_nil http.calls[0][3]
+    # at the endpoint and signed in a header: Hetzner takes it no other way
+    assert_match(%r{\Ahttps://nbg1\.[^/?]+/[a-z0-9-]+\z}, http.calls[0][1])
+    assert_match(/\AAWS4-HMAC-SHA256 Credential=.+, Signature=\h{64}\z/, http.calls[0][2]["authorization"])
     assert_includes http.calls[1][3], "<LocationConstraint>nbg1</LocationConstraint>"
+  end
+
+  def test_the_files_are_readable_for_everybody_once_published
+    http = FakeHttp.new(200)
+    assert_equal 200, s3(http).publish
+    rule = JSON.parse(http.calls[0][3])["Statement"].first
+    assert_equal [["s3:GetObject"], { "AWS" => ["*"] }], rule.values_at("Action", "Principal")
+    assert_includes http.calls[0][1], "policy="
+    refute s3(FakeHttp.new(404)).public?
   end
 
   def test_the_cors_rules_are_tried_from_the_fullest_to_the_documented_one

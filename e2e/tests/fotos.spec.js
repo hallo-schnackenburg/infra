@@ -1,4 +1,4 @@
-// Die eigenen Fotos einer Person auf fotos.dev: hochladen, ändern, löschen. Was die Person tut, steht in ihrem Browser sofort da, auf jeder Seite,
+// Die eigenen Fotos einer Person auf fotos.test: hochladen, ändern, löschen. Was die Person tut, steht in ihrem Browser sofort da, auf jeder Seite,
 // ohne auf den Build zu warten (CLAUDE.md: "Changes by the signed-in person show at once").
 import { expect, test } from '@playwright/test'
 import { PERSON_PAGE, SITES, api, freshPicture, mine, removeAll } from '../support.js'

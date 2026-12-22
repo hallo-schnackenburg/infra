@@ -22,7 +22,7 @@ module Infra
 
     def days = (0...DAYS).map { |n| (@today - DAYS + 1 + n).to_s }
 
-    def envs = @config.env_names
+    def envs = @config.watched_env_names
 
     # { days:, rows: [{ group:, label:, env:, series: [..] | value:, … }] }, in the order of the page.
     def collect

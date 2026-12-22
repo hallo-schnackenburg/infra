@@ -1,27 +1,27 @@
-// What the scenarios share: the addresses of dev, the account of the tests, and the calls to the pictures API as that account.
+// What the scenarios share: the addresses, the account of the tests, and the calls to the pictures API as that account.
 import { execFileSync } from 'node:child_process'
 import { createHmac } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-export const SITES = {
-  fotos: 'https://fotos.dev.schnackenburg.de',
-  news: 'https://news.dev.schnackenburg.de',
-  kalender: 'https://kalender.dev.schnackenburg.de',
-  website: 'https://neu.dev.schnackenburg.de',
-  editor: 'https://editor.dev.schnackenburg.de',
-  id: 'https://id.dev.schnackenburg.de',
-}
+const HOSTS = { fotos: 'fotos', news: 'news', kalender: 'kalender', website: 'neu', editor: 'editor', id: 'id' }
+const sites = (domain) => Object.fromEntries(Object.entries(HOSTS).map(([name, host]) => [name, `https://${host}.${domain}`]))
+
+/** The sites the scenarios work on. */
+export const SITES = sites('test.schnackenburg.de')
+/** The sites of people: only read. */
+export const DEV = sites('dev.schnackenburg.de')
+export const PRODUCTION = sites('schnackenburg.de')
 
 /** The account of the tests at id (id/src/index.ts, TEST_ACCOUNT). */
 export const HANDLE = 'testkonto'
 export const PERSON_PAGE = `/~/${HANDLE}/`
 export const STATE = fileURLToPath(new URL('./.auth/testkonto.json', import.meta.url))
 
-/** The password of the sign-in of the tests: TEST_LOGIN_PASSWORD from the environment (CI), else from id/.secrets/dev (a machine of the team). */
-export const password = () => secret('TEST_LOGIN_PASSWORD', 'id/.secrets/dev')
+/** The password of the sign-in of the tests: TEST_LOGIN_PASSWORD from the environment (CI), else from id/.secrets/test (a machine of the team). */
+export const password = () => secret('TEST_LOGIN_PASSWORD', 'id/.secrets/test')
 
-/** A call to the pictures API of fotos.dev as the account of the tests (the cookies of the request context); changes need the page as origin. */
+/** A call to the pictures API of fotos.test as the account of the tests (the cookies of the request context); changes need the page as origin. */
 export async function api(request, method, path, body) {
   const response = await request.fetch(`${SITES.fotos}/api${path}`, {
     method,
@@ -62,25 +62,25 @@ export async function freshPicture(page, name = 'e2e.jpg') {
   return { name, mimeType: 'image/jpeg', buffer: Buffer.from(base64, 'base64') }
 }
 
-/** A value of a secrets file of the team (`<folder>/.secrets/dev`, made by bin/infra apply), or of the environment (CI). */
+/** A value of a secrets file of the team (`<folder>/.secrets/test`, made by bin/infra apply), or of the environment (CI). */
 function secret(name, file) {
   if (process.env[name]) return process.env[name]
   try {
     const value = new RegExp(`^${name}=(\\S+)`, 'm').exec(readFileSync(fileURLToPath(new URL(`../../${file}`, import.meta.url)), 'utf8'))?.[1]
     if (value) return value
   } catch {}
-  throw new Error(`${name} is not set (CI) and not in ${file} (bin/infra apply --env dev makes it).`)
+  throw new Error(`${name} is not set (CI) and not in ${file} (bin/infra apply --env test makes it).`)
 }
 
 /**
- * The album of the tests in database-dev (made by bin/infra apply, infra/lib/infra/plan.rb TEST_ALBUM): always open, its link of the version `e2e`.
+ * The album of the tests in database-test (data/folders): always open, its link of the version `e2e`.
  * The link is made here as the api Worker makes it (editor/lib/src/album-link.ts), with UPLOAD_LINK_SECRET of api.
  */
 export const TEST_ALBUM = { id: '0000000000000000000000test', name: 'Tests', version: 'e2e' }
 
 export function albumToken() {
   const chars = 'abcdefghjkmnpqrstuvwxyz23456789'
-  const mac = createHmac('sha256', secret('UPLOAD_LINK_SECRET', 'editor/api/.secrets/dev')).update(`${TEST_ALBUM.id}:${TEST_ALBUM.version}`).digest()
+  const mac = createHmac('sha256', secret('UPLOAD_LINK_SECRET', 'editor/api/.secrets/test')).update(`${TEST_ALBUM.id}:${TEST_ALBUM.version}`).digest()
   return `tests-${Array.from(mac.subarray(0, 4), (byte) => chars[byte % chars.length]).join('')}`
 }
 
@@ -103,9 +103,9 @@ export async function emptyAlbum(request) {
   for (const picture of (await albumApi(request, 'mine')).pictures) await albumApi(request, 'remove', { id: picture.id })
 }
 
-// --- the suggestions: each is a Fassung (branch and pull request) in database-dev, which the tests close again ---
+// --- the suggestions: each is a Fassung (branch and pull request) in database-test, which the tests close again ---
 
-export const DATA_REPO = 'hallo-schnackenburg/database-dev'
+export const DATA_REPO = 'hallo-schnackenburg/database-test'
 
 /** A token for the data repository: DATA_REPO_TOKEN (CI: the deploy app), else the sign-in of `gh` (a machine of the team). */
 function githubToken() {
@@ -117,7 +117,8 @@ function githubToken() {
   }
 }
 
-async function github(method, path, body) {
+/** A call to the API of GitHub. */
+export async function github(method, path, body) {
   const response = await fetch(`https://api.github.com/${path}`, {
     method,
     headers: { authorization: `Bearer ${githubToken()}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', ...(body ? { 'content-type': 'application/json' } : {}) },

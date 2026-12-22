@@ -32,9 +32,9 @@ module Infra
         api_worker(env)
         id_worker(env)
         id_pages(env)
+        editor_app(env)
         clients(env)
       end
-      editor_app
       client_workflows
       @all.uniq
     end
@@ -105,14 +105,14 @@ module Infra
       end
     end
 
-    def editor_app
-      file = "editor/app/wrangler.production.toml"
-      req(file, "", "name", @config.name("editor", :pages, "production"))
-      req(file, "services", "service", @config.name("editor", :worker, "production"), list: true, where: %w[binding EDITOR])
-      req(file, "services", "service", @config.name("api", :worker, "production"), list: true, where: %w[binding API])
+    def editor_app(env)
+      file = "editor/app/wrangler.#{env}.toml"
+      req(file, "", "name", @config.name("editor", :pages, env))
+      req(file, "services", "service", @config.name("editor", :worker, env), list: true, where: %w[binding EDITOR])
+      req(file, "services", "service", @config.name("api", :worker, env), list: true, where: %w[binding API])
     end
 
-    # The Pages project is made of the environment in the build, and the sign-in service differs per environment.
+    # The Pages project and the address of the sign-in service are made of the environment in the build.
     def client_workflows
       %w[calendar news photos website].each do |app|
         file = "#{@config.apps.fetch(app)['repo']}/.github/workflows/build.yml"
@@ -120,10 +120,8 @@ module Infra
         @all << Text.new(file: file, must_contain: pattern, line: %(project="#{pattern}"))
         next if app == "website"
 
-        @config.env_names.each do |env|
-          url = @config.url("id", env)
-          @all << Text.new(file: file, must_contain: url, line: "export ID_BASE_URL=#{url}")
-        end
+        id = "https://#{@config.apps.fetch('id').fetch('host')}.$domain"
+        @all << Text.new(file: file, must_contain: id, line: "export ID_BASE_URL=#{id}")
       end
     end
   end

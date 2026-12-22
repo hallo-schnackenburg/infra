@@ -24,6 +24,9 @@ module Infra
 
     def env_names = environments.keys
 
+    # The environments people use: in the dashboard and in the backup (not `test`, whose data are made up).
+    def watched_env_names = environments.reject { |_, settings| settings["watched"] == false }.keys
+
     def ephemeral?(env) = env.to_s.match?(EPHEMERAL)
 
     def valid_env?(env) = environments.key?(env) || ephemeral?(env)
@@ -65,6 +68,9 @@ module Infra
     def data_repo(env) = ephemeral?(env) ? "database-#{env}" : format(@data.fetch("data_repo"), env: env)
 
     def data_repo_slug(env) = "#{ephemeral?(env) ? sandbox_org : org}/#{data_repo(env)}"
+
+    # The secrets of the organization a data repository needs.
+    def data_repo_secrets = @data.fetch("data_repo_secrets", [])
 
     # What the clone of a short-lived environment is made from.
     def data_repo_source = data_repo_slug("dev")

@@ -26,7 +26,7 @@ module Infra
       @now = now
     end
 
-    def envs = @config.env_names
+    def envs = @config.watched_env_names
 
     # Everything the page shows: { section => rows }. A probe that fails gives a row with :error.
     def collect

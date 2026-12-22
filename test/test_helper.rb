@@ -12,16 +12,16 @@ module Fixture
   def build(config, root)
     write(root, "editor/server/wrangler.toml", editor_server(config))
     write(root, "editor/api/wrangler.toml", api_worker(config))
-    write(root, "editor/app/wrangler.production.toml", editor_pages(config, "production"))
     write(root, "id/wrangler.toml", id_worker(config))
     config.env_names.each do |env|
+      write(root, "editor/app/wrangler.#{env}.toml", editor_pages(config, env))
       write(root, "id/pages/wrangler.#{env}.toml", pages_toml(config.name("id", :pages, env), config.name("id", :worker, env)))
       %w[calendar news photos].each do |app|
         write(root, "#{app}/wrangler.#{env}.toml", client_toml(config.name(app, :pages, env), config.name("api", :worker, env)))
       end
     end
     %w[calendar news photos website].each do |app|
-      ids = config.env_names.map { |env| "export ID_BASE_URL=#{config.url('id', env)}" }.join("\n")
+      ids = 'export ID_BASE_URL=https://id.$domain'
       write(root, "#{app}/.github/workflows/build.yml", %(project="#{config.apps.fetch(app)['pages'].gsub('%{env}', '$env')}"\n#{ids}\n))
     end
   end

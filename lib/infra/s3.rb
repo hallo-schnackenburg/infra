@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "digest"
+require "json"
 require "net/http"
 require "openssl"
 require "time"
@@ -44,7 +45,7 @@ module Infra
       location = "<CreateBucketConfiguration><LocationConstraint>#{@region}</LocationConstraint></CreateBucketConfiguration>"
       status = nil
       [nil, location].each do |body|
-        status = request("PUT", body: body).first
+        status = make(body)
         return status if status.between?(200, 299)
       end
       status
@@ -67,6 +68,18 @@ module Infra
         return [status, label] if status.between?(200, 299)
       end
       [status, nil]
+    end
+
+    # Whether everybody may read the files (a new bucket is private): what publish would set, read back.
+    def public?
+      status, body = request("GET", query: { "policy" => "" })
+      status == 200 && JSON.parse(body)["Statement"].any? { |rule| rule["Effect"] == "Allow" && rule["Principal"].to_s.include?("*") && Array(rule["Action"]).include?("s3:GetObject") }
+    end
+
+    # Lets everybody read the files, one by one: no list, no writing. Returns the status.
+    def publish
+      rule = { Sid: "PublicRead", Effect: "Allow", Principal: { AWS: ["*"] }, Action: ["s3:GetObject"], Resource: ["arn:aws:s3:::#{@bucket}/*"] }
+      request("PUT", query: { "policy" => "" }, body: JSON.generate(Version: "2012-10-17", Statement: [rule])).first
     end
 
     # All files whose key starts with `prefix`: [{ key:, size:, modified:, storage_class: }], page by page (1000 keys a page).
@@ -167,6 +180,25 @@ module Infra
       @http.call(method, presign(method, key: key, query: query, headers: headers), headers, body)
     rescue SocketError, SystemCallError, Timeout::Error, OpenSSL::SSL::SSLError, IOError, Net::ProtocolError => e
       raise Error, "S3 #{method} #{@bucket}/#{key}: #{e.message}"
+    end
+
+    # PUT of the bucket itself. Hetzner takes it only at the endpoint with the bucket in the path (the address of a bucket that is not there yet leads
+    # nowhere) and only signed in a header (signed in the query string it answers "no such bucket").
+    def make(body)
+      stamp = @now.call.strftime("%Y%m%dT%H%M%SZ")
+      scope = "#{stamp[0, 8]}/#{@region}/s3/aws4_request"
+      hash = Digest::SHA256.hexdigest(body.to_s)
+      headers = { "host" => @endpoint.host, "x-amz-content-sha256" => hash, "x-amz-date" => stamp }
+      names = headers.keys.join(";")
+      canonical = ["PUT", "/#{@bucket}", "", headers.map { |name, value| "#{name}:#{value}\n" }.join, names, hash].join("\n")
+      to_sign = ["AWS4-HMAC-SHA256", stamp, scope, Digest::SHA256.hexdigest(canonical)].join("\n")
+      key = [stamp[0, 8], @region, "s3", "aws4_request"].reduce("AWS4#{@secret_access_key}") { |secret, part| hmac(secret, part) }
+      signature = OpenSSL::HMAC.hexdigest("SHA256", key, to_sign)
+      headers["authorization"] = "AWS4-HMAC-SHA256 Credential=#{@access_key_id}/#{scope}, SignedHeaders=#{names}, Signature=#{signature}"
+      headers["content-type"] = "application/xml" if body
+      @http.call("PUT", "#{@endpoint.scheme}://#{@endpoint.host}/#{@bucket}", headers, body).first
+    rescue SocketError, SystemCallError, Timeout::Error, OpenSSL::SSL::SSLError, IOError, Net::ProtocolError => e
+      raise Error, "S3 PUT #{@bucket}: #{e.message}"
     end
 
     def tag(xml, name) = xml[%r{<#{name}>(.*?)</#{name}>}m, 1]

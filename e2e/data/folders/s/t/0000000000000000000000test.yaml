@@ -1,0 +1,7 @@
+id: "0000000000000000000000test"
+type: folder:album
+of: object
+name: Tests
+upload: true
+upload_links:
+  - version: e2e

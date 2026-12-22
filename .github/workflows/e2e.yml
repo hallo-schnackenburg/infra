@@ -1,9 +1,9 @@
 name: e2e
 
-# The end-to-end tests (e2e/): what the sites do, tried against dev in a real browser as the account of the tests. After a deploy to dev (editor, id,
+# The end-to-end tests (e2e/): what the sites do, tried against the environment test in a real browser as the account of the tests. After a deploy to test (editor, id,
 # photos send the event `deployed` with the app of the schnackenburg-deploy GitHub App) without the scenarios that wait for a build; every night and by
-# hand all of them. bin/infra apply --env dev sets the secrets: TEST_LOGIN_PASSWORD (the sign-in of the tests at id), UPLOAD_LINK_SECRET (the link of the
-# album of the tests, as the api Worker makes it) and the schnackenburg-deploy app, which closes the suggestions the tests send to database-dev.
+# hand all of them. bin/infra apply --env test sets the secrets of the environment `test`: TEST_LOGIN_PASSWORD (the sign-in of the tests at id), UPLOAD_LINK_SECRET (the link of the
+# album of the tests, as the api Worker makes it) and the schnackenburg-deploy app, which sets the data of database-test back and closes the suggestions the tests send.
 on:
   repository_dispatch:
     types: [deployed]
@@ -27,6 +27,7 @@ concurrency:
 jobs:
   e2e:
     runs-on: ubuntu-latest
+    environment: test   # holds TEST_LOGIN_PASSWORD and UPLOAD_LINK_SECRET
     timeout-minutes: 45
     defaults:
       run:
@@ -46,7 +47,7 @@ jobs:
           app-id: ${{ secrets.DEPLOY_APP_ID }}
           private-key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
           owner: hallo-schnackenburg
-          repositories: database-dev
+          repositories: database-test
       - name: scenarios
         run: npm run ${{ (github.event_name == 'repository_dispatch' || inputs.quick) && 'test:quick' || 'test' }}
         env:

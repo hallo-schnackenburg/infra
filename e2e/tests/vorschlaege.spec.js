@@ -1,5 +1,5 @@
 // Vorschläge für den Kalender und die Neuigkeiten: eine angemeldete Person schickt einen Termin oder eine Neuigkeit, daraus wird eine Fassung (Branch
-// und Pull Request) in database-dev, die die Redaktion prüft. Der Test schließt die Fassung danach selbst, wie eine Redaktion, die sie ablehnt.
+// und Pull Request) in database-test, die die Redaktion prüft. Der Test schließt die Fassung danach selbst, wie eine Redaktion, die sie ablehnt.
 import { expect, test } from '@playwright/test'
 import { SITES, closeSuggestion, closeSuggestions, openSuggestions, suggestionFiles } from '../support.js'
 

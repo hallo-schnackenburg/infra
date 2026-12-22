@@ -99,6 +99,30 @@ module Infra
       raise Error, "gh api repos/#{slug}: #{result.err.strip}"
     end
 
+    # A new public repository with a first commit (its README).
+    def create_repo(slug, description)
+      org, name = slug.split("/")
+      result = @runner.run("gh", "api", "-X", "POST", "orgs/#{org}/repos", "-f", "name=#{name}", "-f", "description=#{description}", "-F", "auto_init=true")
+      raise Error, "gh api -X POST orgs/#{org}/repos: #{(result.err + result.out).strip}" unless result.ok
+    end
+
+    # The names of the repositories that may use an Actions secret of the organization, or nil when all may.
+    def org_secret_repos(org, name)
+      visibility = @runner.run("gh", "api", "orgs/#{org}/actions/secrets/#{name}", "--jq", ".visibility")
+      raise Error, "gh api orgs/#{org}/actions/secrets/#{name}: #{visibility.err.strip}" unless visibility.ok
+      return nil unless visibility.out.strip == "selected"
+
+      result = @runner.run("gh", "api", "orgs/#{org}/actions/secrets/#{name}/repositories", "--paginate", "--jq", ".repositories[].name")
+      raise Error, "gh api orgs/#{org}/actions/secrets/#{name}/repositories: #{result.err.strip}" unless result.ok
+
+      result.out.split("\n").map(&:strip).reject(&:empty?)
+    end
+
+    def allow_org_secret(org, name, repo_id)
+      result = @runner.run("gh", "api", "-X", "PUT", "orgs/#{org}/actions/secrets/#{name}/repositories/#{repo_id}")
+      raise Error, "gh api -X PUT orgs/#{org}/actions/secrets/#{name}/repositories/#{repo_id}: #{(result.err + result.out).strip}" unless result.ok
+    end
+
     # Whether a file is on the default branch of a repository.
     def file_exists?(repo, path)
       result = @runner.run("gh", "api", "repos/#{repo}/contents/#{path}", "--jq", ".sha")

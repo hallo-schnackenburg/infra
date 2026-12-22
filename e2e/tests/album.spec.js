@@ -1,4 +1,4 @@
-// Hochladen über den Link eines Albums, ohne Konto (/hochladen/#<link>): ins Album „Tests“ von database-dev, das bin/infra apply anlegt. Der Browser
+// Hochladen über den Link eines Albums, ohne Konto (/hochladen/#<link>): ins Album „Tests“ von database-test (data/folders). Der Browser
 // der Tests hat eine feste Kennung für seine Uploads, so nimmt jeder Lauf auch heraus, was ein abgebrochener zurückgelassen hat.
 import { expect, test } from '@playwright/test'
 import { BATCH, PERSON_PAGE, SITES, TEST_ALBUM, albumApi, albumToken, emptyAlbum, freshPicture, mine, removeAll } from '../support.js'

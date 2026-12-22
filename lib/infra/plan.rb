@@ -25,13 +25,13 @@ module Infra
       [:dns, %i[dns], [:pages]],
       [:bucket, %i[bucket], []],
       [:github_app, %i[github_app github_app_webhook], []],
-      [:github_apps, %i[github_apps], []],
+      [:github_apps, %i[github_apps], %i[data_repo]],
       [:secrets, %i[secrets], %i[pages d1]],
       [:backup, %i[backup], []],
-      [:e2e, %i[e2e_secrets], %i[secrets]],
+      [:e2e, %i[e2e_secrets], %i[secrets data_repo]],
       [:analytics, %i[analytics], []],
       [:mail, %i[mail_domain], []],
-      [:data_repo, %i[data_repo_clone], []]
+      [:data_repo, %i[data_repo], []]
     ].freeze
     # What the line of a group is called while apply looks at it.
     LABELS = { pages: "Pages", d1: "D1", rulesets: "Rulesets", repo_secrets: "Actions secrets", dns: "DNS", bucket: "Bucket", github_app: "GitHub App",
@@ -40,7 +40,7 @@ module Infra
     # What a short-lived environment (pr-<n>, local-<name>) has of its own; the rest of the list belongs to dev and production.
     EPHEMERAL_GROUPS = %i[d1 secrets data_repo].freeze
     # What belongs to no app: left out when only some apps are asked for.
-    GLOBAL_GROUPS = %i[bucket github_app github_apps mail backup].freeze
+    GLOBAL_GROUPS = %i[bucket github_app github_apps mail backup data_repo].freeze
     UUID = /\h{8}-\h{4}-\h{4}-\h{4}-\h{12}/
 
     attr_reader :items, :failures, :skipped
@@ -96,8 +96,8 @@ module Infra
     # Looks at everything, the groups at the same time (at most `jobs`); the items come out in the fixed order of GROUPS.
     def build
       @items = []
-      groups = GROUPS.select { |name, _, _| @ephemeral ? EPHEMERAL_GROUPS.include?(name) : name != :data_repo }
-      groups = groups.reject { |name, _, _| @only && GLOBAL_GROUPS.include?(name) }
+      groups = GROUPS.select { |name, _, _| !@ephemeral || EPHEMERAL_GROUPS.include?(name) }
+      groups = groups.reject { |name, _, _| @only && GLOBAL_GROUPS.include?(name) && !(@ephemeral && name == :data_repo) }
       groups = groups.reject { |name, _, _| name == :data_repo && @only && !@only.include?(@config.data_repo_app) }
       found = {}
       errors = {}
@@ -640,9 +640,19 @@ module Infra
 
             secret_values(File.join(dir, ".secrets", @env))[key]
           end.first
-          kept || SecureRandom.hex(32)
+          kept || (key == JWT_KEY ? signing_key : SecureRandom.hex(32))
         end
       end
+    end
+
+    # The signing key of `id` (ES256, a JWK on one line), as id/scripts/generate-key.mjs makes it.
+    JWT_KEY = "JWT_PRIVATE_KEY"
+
+    def signing_key
+      made = @runner.run("npm", "run", "--silent", "generate-key", chdir: @config.repo_dir("id", @root))
+      raise "npm run generate-key in id failed: #{made.err.strip.lines.first}" unless made.ok
+
+      made.out.strip
     end
 
     def put_secrets(dir, values, target = ["--env", @env])
@@ -652,6 +662,31 @@ module Infra
       message = result.err.strip.lines.first.to_s.strip
       values.each_value { |value| message = message.gsub(value, "***") }
       raise "wrangler secret bulk failed: #{message}"
+    end
+
+    # The data repository: of a short-lived environment a clone of the one of dev, else a repository of its own, which the secrets of the organization
+    # must reach (its workflow is written by sync-templates of the editor, data-repos.yaml).
+    def data_repo
+      return data_repo_clone if @ephemeral
+      return add("data", :manual, @config.data_repo_slug(@env), "gh is not usable") unless @github
+
+      slug = @config.data_repo_slug(@env)
+      say "GitHub: repository #{slug}"
+      there = @github.repo_exists?(slug)
+      if there
+        add("data", :ok, slug)
+      else
+        add("data", :create, slug, "a public repository for the data of #{@env}") { @github.create_repo(slug, "Daten der Umgebung #{@env}") }
+      end
+      @config.data_repo_secrets.each do |name|
+        title = "#{slug}: #{name}"
+        repos = @github.org_secret_repos(@config.org, name)
+        next add("data", :ok, title) if repos.nil? || repos.include?(@config.data_repo(@env))
+
+        add("data", :create, title, "may use the secret of the organization") { @github.allow_org_secret(@config.org, name, @github.repo_id(slug)) }
+      end
+    rescue GitHub::Error => e
+      add("data", :manual, @config.data_repo_slug(@env), e.message.lines.first.to_s.strip)
     end
 
     # The data repository of a short-lived environment: a clone of the one of dev, in the sandbox organization (GitHub makes it in the background).
@@ -759,7 +794,7 @@ module Infra
 
     def unquote(text) = text.to_s.strip.delete_prefix('"').delete_suffix('"').chomp(".")
 
-    # The bucket and its CORS rules, made over the S3 API of Hetzner (safe to repeat). It needs the S3 keys of the environment, which only the Hetzner
+    # The bucket, readable for everybody, and its CORS rules, made over the S3 API of Hetzner (safe to repeat). It needs the S3 keys of the environment, which only the Hetzner
     # console can make; the endpoint and the addresses that may upload come from the wrangler.toml of the editor Worker.
     def bucket
       name = @config.bucket(@env)
@@ -784,13 +819,16 @@ module Infra
         return add("bucket", :manual, name, "status #{status}: these keys cannot reach the bucket (wrong Hetzner project, or the name belongs to someone else)")
       end
 
-      return add("bucket", :ok, name, "exists with the CORS rules for #{origins.join(', ')}") if status == 200 && s3.cors_matches?(origins)
+      return add("bucket", :ok, name, "exists, public, with the CORS rules for #{origins.join(', ')}") if status == 200 && s3.public? && s3.cors_matches?(origins)
 
-      verb = status == 200 ? "sets its CORS rules" : "makes the bucket and sets its CORS rules"
+      verb = status == 200 ? "makes it public to read and sets its CORS rules" : "makes the bucket, public to read, and sets its CORS rules"
       add("bucket", :create, name, "#{verb} for #{origins.join(', ')} (safe to repeat)", commands: ["bin/infra apply --env #{@env}"]) do
         if status == 404 && !(200..299).cover?(s3.create_bucket)
           raise "bucket #{name} could not be made: make it in the Hetzner console"
         end
+        code = s3.publish
+        raise "#{name} could not be made public (status #{code})" unless (200..299).cover?(code)
+
         code, = s3.put_cors(origins)
         raise "the CORS rules of #{name} were refused (status #{code})" unless (200..299).cover?(code)
       end
@@ -802,6 +840,8 @@ module Infra
     BACKUP_ENV_SECRETS = %w[S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY].freeze
 
     def backup
+      return unless @config.watched_env_names.include?(@env)
+
       name = @config.backup_bucket(@env)
       keys = @credentials.slice("SCW_ACCESS_KEY", "SCW_SECRET_KEY").reject { |_, value| value.to_s.empty? }
       unless keys.size == 2
@@ -861,34 +901,23 @@ module Infra
       end
     end
 
-    # The end-to-end tests (e2e/ of infra, run by .github/workflows/e2e.yml against dev) need some values as Actions secrets of infra: the password of the
-    # test sign-in of `id` (TEST_LOGIN_PASSWORD) and the secret of the upload links (UPLOAD_LINK_SECRET of `api`), from the secrets files of the Workers,
-    # and the deploy app, which closes the suggestions the tests send. Only dev has the test sign-in; apply makes it with the secrets of the Workers, and
-    # copies it on the next run.
+    # The end-to-end tests (e2e/ of infra, run by .github/workflows/e2e.yml against `test`) need some values as Actions secrets of infra, in its
+    # environment `test`: the password of the test sign-in of `id` (TEST_LOGIN_PASSWORD) and the secret of the upload links (UPLOAD_LINK_SECRET of `api`),
+    # from the secrets files of the Workers; and in the repository the deploy app, which sets the data back and closes the suggestions the tests send.
+    # Only `test` has the test sign-in; apply makes it with the secrets of the Workers, and copies it on the next run.
     E2E_SECRET = "TEST_LOGIN_PASSWORD"
     E2E_WORKER_SECRETS = { "TEST_LOGIN_PASSWORD" => "id", "UPLOAD_LINK_SECRET" => "api" }.freeze
     E2E_CREDENTIALS = %w[DEPLOY_APP_ID DEPLOY_APP_PRIVATE_KEY].freeze
-    # The album the tests upload into by its link (e2e/tests/album.spec.js): a fixed id, always open, its link of the version `e2e`.
-    TEST_ALBUM_ID = "0000000000000000000000test"
-    TEST_ALBUM = <<~YAML
-      id: "#{TEST_ALBUM_ID}"
-      type: folder:album
-      of: object
-      name: Tests
-      upload: true
-      upload_links:
-        - version: e2e
-    YAML
 
     def e2e_secrets
-      return unless @env == "dev" && @config.secrets("id", @env).include?(E2E_SECRET)
+      return unless !@ephemeral && @config.secrets("id", @env).include?(E2E_SECRET)
       return add("e2e", :manual, "GitHub Actions secrets of the end-to-end tests", "gh is not usable") unless @github
 
       repo = @config.infra_repo
-      say("GitHub: secrets of #{repo}")
-      present = @github.secret_names(repo)
+      say("GitHub: secrets of the environment #{@env} of #{repo}")
+      present = @github.environment?(repo, @env) ? @github.secret_names(repo, env: @env) : []
       E2E_WORKER_SECRETS.each do |name, app|
-        title = "#{repo}: #{name}"
+        title = "#{repo} (#{@env}): #{name}"
         next add("e2e", :ok, title) if present.include?(name)
 
         dir = @config.worker_dir(app, @root)
@@ -898,8 +927,12 @@ module Infra
         # Made by the secrets of the Workers on this run: the next apply copies it.
         next add("e2e", :manual, title, "#{name} is not in #{where} yet: apply again") unless value
 
-        add("e2e", :create, title, "value of #{name} from #{where}", commands: ["gh secret set #{name} -R #{repo}"]) { @github.set_secret(repo, name, value) }
+        add("e2e", :create, title, "value of #{name} from #{where}", commands: ["gh secret set #{name} -R #{repo} --env #{@env}"]) do
+          @github.create_environment(repo, @env)
+          @github.set_secret(repo, name, value, env: @env)
+        end
       end
+      present = @github.secret_names(repo)
       E2E_CREDENTIALS.each do |name|
         title = "#{repo}: #{name}"
         next add("e2e", :ok, title) if present.include?(name)
@@ -907,21 +940,8 @@ module Infra
 
         add("e2e", :create, title, "value of #{name} from infra/.secrets", commands: ["gh secret set #{name} -R #{repo}"]) { @github.set_secret(repo, name, @credentials[name]) }
       end
-      test_album
     rescue GitHub::Error => e
       add("e2e", :manual, "GitHub Actions secrets of the end-to-end tests", e.message)
-    end
-
-    def test_album
-      data = @config.data_repo_slug(@env)
-      path = "folders/#{TEST_ALBUM_ID[-2]}/#{TEST_ALBUM_ID[-1]}/#{TEST_ALBUM_ID}.yaml"
-      title = "#{data}: album Tests"
-      say("GitHub: album of the tests in #{data}")
-      return add("e2e", :ok, title) if @github.file_exists?(data, path)
-
-      add("e2e", :create, title, "the album the end-to-end tests upload into by its link (visible on the photo site)", commands: ["gh api -X PUT repos/#{data}/contents/#{path}"]) do
-        @github.create_file(data, path, TEST_ALBUM, "Album Tests")
-      end
     end
 
     # Web Analytics of the sites that count their page views, production only (no cookies, nothing kept in the browser): the token of the app's
@@ -1074,9 +1094,10 @@ module Infra
     def app_to_do(reason)
       slug = @config.github_app(@env)
       base = @config.url("editor", @env) || "http://localhost:5174"
-      hook = @env == "production" ? "#{base}/api/hook/github" : "a tunnel to the Worker of the editor (smee.io, port 8788), path /hook/github"
+      hook = @config.url("editor", @env) && @env != "dev" ? "#{base}/api/hook/github" : "a tunnel to the Worker of the editor (smee.io, port 8788), path /hook/github"
       detail = <<~TEXT.chomp
         #{reason}
+        Not made yet: run bin/infra editor-app --env #{@env} (one click at GitHub), then install it on #{@config.data_repo(@env)}. Else:
         Open https://github.com/apps/#{slug} (settings of the app in #{@config.org}) and set:
 
           Callback URL   #{base}/api/auth/callback
