@@ -53,13 +53,13 @@ module Infra
       result
     end
 
-    # [number, what to say about it]
+    # [number, what to say about it]. The workflow release-pr.yml of the repository makes it with the first push to dev; it is made here if it is not there yet.
     def pull_request(repo)
-      open = gh("pr", "list", "--repo", repo, "--base", "main", "--head", "dev", "--state", "open", "--json", "number", "--jq", ".[0].number").out.strip
-      return [open.to_i, "Pull request ##{open} (was open already)"] unless open.empty?
-
       ahead = gh("api", "repos/#{repo}/compare/main...dev", "--jq", ".ahead_by").out.strip.to_i
       raise Error, "dev has nothing that main does not have yet" if ahead.zero?
+
+      open = gh("pr", "list", "--repo", repo, "--base", "main", "--head", "dev", "--state", "open", "--json", "number", "--jq", ".[0].number").out.strip
+      return [open.to_i, "Pull request ##{open} (#{ahead} #{ahead == 1 ? 'commit' : 'commits'})"] unless open.empty?
 
       subjects = gh("api", "repos/#{repo}/compare/main...dev", "--jq", '.commits[].commit.message | split("\n")[0]').out.lines.map { |line| "- #{line.strip}" }
       created = gh("pr", "create", "--repo", repo, "--base", "main", "--head", "dev", "--title", "Release dev", "--body", subjects.join("\n"))
