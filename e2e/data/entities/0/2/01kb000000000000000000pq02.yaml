@@ -2,6 +2,7 @@ id: 01kb000000000000000000pq02
 type: place:building
 name:
   - value: Altes Feuerwehrhaus am Markt
-parent: 01kb000000000000000000pq01
+parent:
+  - value: 01kb000000000000000000pq01
 address: Am Markt 3, 12345 Musterstadt
 description: Ein erfundenes Gebäude.

@@ -55,7 +55,7 @@ test.describe('Vorschläge', () => {
     expect(news.text).toContain('Eine Neuigkeit der Tests.')
     // Personen legt nur das Team an: das Konto wird weder Person noch Autor.
     expect(files.some((file) => /type: "?person/.test(file.text))).toBe(false)
-    expect(news.text).not.toContain('authors')
+    expect(news.text).not.toMatch(/^author:/m)
     await closeSuggestion(pull)
   })
 })

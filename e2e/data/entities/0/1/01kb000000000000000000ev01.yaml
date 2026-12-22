@@ -6,5 +6,5 @@ recurring: true
 rule:
   rrule: FREQ=YEARLY;BYMONTH=6;BYDAY=2SA
   start: 2026-06-13T14:00
-places:
-  - 01kb000000000000000000pq02
+place:
+  - value: 01kb000000000000000000pq02

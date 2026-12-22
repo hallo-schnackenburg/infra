@@ -4,7 +4,7 @@ title: Das Sommerfest findet statt
 parent: 01kb000000000000000000fd02
 published_at: 2026-12-01T10:00:00+01:00
 about:
-  - 01kb000000000000000000ev01
+  - value: 01kb000000000000000000ev01
 text:
   body: |
     Eine erfundene Neuigkeit für die Tests.
