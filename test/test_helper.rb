@@ -20,6 +20,7 @@ module Fixture
         write(root, "#{app}/wrangler.#{env}.toml", client_toml(config.name(app, :pages, env), config.name("api", :worker, env)))
       end
     end
+    write(root, "editor/.github/workflows/schema.yml", "run: deploy --project-name #{config.name('schema', :pages, 'production')}\nrun: curl #{config.url('schema', 'production')}/\n")
     %w[calendar news photos website].each do |app|
       ids = 'export ID_BASE_URL=https://id.$domain'
       write(root, "#{app}/.github/workflows/build.yml", %(project="#{config.apps.fetch(app)['pages'].gsub('%{env}', '$env')}"\n#{ids}\n))

@@ -112,3 +112,8 @@ apps:
     host: neu   # until the site replaces the WordPress site at schnackenburg.de; not for search engines until then
     analytics: cc32479c0f474bb2bad57df778906802   # the site at Cloudflare is called schnackenburg.de
     replaces: https://schnackenburg.de/   # the WordPress site; the dashboard shows its time beside ours
+  schema:   # the readable schema of the database (editor/doc/schema), one site only: it shows what is being discussed, so the branch `dev` of the editor deploys it
+    repo: editor
+    pages: schnackenburg-schema
+    host: schema
+    hosts_in: [production]   # the domain without `dev`

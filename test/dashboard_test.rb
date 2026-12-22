@@ -221,7 +221,7 @@ end
     assert_equal "ok", state.call("photos")
     assert_equal "bad", state.call("D1")
     assert_equal "", state.call("Brevo")
-    assert_equal 6 + 5 + 2 + 9 + 1, svg.scan("<path").size, "visitors to 6 pages, 5 pages to their Worker, 2 between Workers, 9 to data and backup, 1 build"
+    assert_equal 7 + 5 + 2 + 9 + 1, svg.scan("<path").size, "visitors to 7 pages, 5 pages to their Worker, 2 between Workers, 9 to data and backup, 1 build"
   end
 
   def test_sizes_and_ages_read_german

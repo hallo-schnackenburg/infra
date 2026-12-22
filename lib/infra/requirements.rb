@@ -36,6 +36,7 @@ module Infra
         clients(env)
       end
       client_workflows
+      schema_workflow
       @all.uniq
     end
 
@@ -110,6 +111,15 @@ module Infra
       req(file, "", "name", @config.name("editor", :pages, env))
       req(file, "services", "service", @config.name("editor", :worker, env), list: true, where: %w[binding EDITOR])
       req(file, "services", "service", @config.name("api", :worker, env), list: true, where: %w[binding API])
+    end
+
+    # The page of the schema has one Pages project and one address.
+    def schema_workflow
+      file = "editor/.github/workflows/schema.yml"
+      project = "--project-name #{@config.name('schema', :pages, 'production')}"
+      url = @config.url("schema", "production")
+      @all << Text.new(file: file, must_contain: project, line: project)
+      @all << Text.new(file: file, must_contain: url, line: url)
     end
 
     # The Pages project and the address of the sign-in service are made of the environment in the build.
