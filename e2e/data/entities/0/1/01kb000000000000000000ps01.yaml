@@ -1,3 +1,4 @@
 id: 01kb000000000000000000ps01
 type: person
-name: Erika Mustermann
+name:
+  - value: Erika Mustermann

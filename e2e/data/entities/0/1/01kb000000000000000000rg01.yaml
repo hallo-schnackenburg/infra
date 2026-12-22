@@ -1,5 +1,6 @@
 id: 01kb000000000000000000rg01
 type: organization
-name: Heimatverein Musterstadt
+name:
+  - value: Heimatverein Musterstadt
 places:
   - 01kb000000000000000000pq02

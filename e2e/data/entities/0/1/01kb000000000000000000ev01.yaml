@@ -1,6 +1,7 @@
 id: 01kb000000000000000000ev01
 type: event
-name: Sommerfest
+name:
+  - value: Sommerfest
 recurring: true
 rule:
   rrule: FREQ=YEARLY;BYMONTH=6;BYDAY=2SA
