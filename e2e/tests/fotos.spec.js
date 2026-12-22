@@ -15,8 +15,9 @@ async function upload(page, title) {
   await page.getByRole('button', { name: 'Ja, genau' }).click()
   // The panel goes when everything is up; the new picture is the one the Worker did not know before.
   await expect(page.getByRole('button', { name: 'Foto hochladen' })).toHaveCount(0, { timeout: 45_000 })
-  const id = (await mine(page.request)).map((p) => p.id).find((known) => !before.has(known))
-  expect(id).toBeTruthy()
+  // Its list may show the state before the upload for a moment (GitHub answers late); the page has the picture at once.
+  let id
+  await expect.poll(async () => (id = (await mine(page.request)).map((p) => p.id).find((known) => !before.has(known))), { timeout: 20_000 }).toBeTruthy()
   await expect(page.locator(`ul.rows > li[data-id="${id}"]`)).toBeVisible()
   return { id, file }
 }
