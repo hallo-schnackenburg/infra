@@ -30,7 +30,7 @@ class EditorAppTest < Minitest::Test
     server = File.join(@root, "editor/server/.secrets/test")
     api = File.join(@root, "editor/api/.secrets/test")
     assert_equal "GITHUB_CLIENT_SECRET=cs\nWEBHOOK_SECRET=ws\n", File.read(server)
-    assert_equal "GITHUB_APP_PRIVATE_KEY=#{MADE['pem']}", File.read(api)
+    assert_equal "GITHUB_APP_PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\\nabc\\n-----END RSA PRIVATE KEY-----\n", File.read(api)
     assert_equal ["600"], [server, api].map { |file| format("%o", File.stat(file).mode & 0o777) }.uniq
     %w[server api].each do |dir|
       toml = Infra::Toml.new(File.read(File.join(@root, "editor/#{dir}/wrangler.toml")))

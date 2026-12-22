@@ -26,9 +26,10 @@ module Infra
       }
     end
 
+    # The key on one line: a line of it that ends with "=" would be read as another secret (the Workers and secret_values know \n).
     def keep(app)
       { "editor" => { "GITHUB_CLIENT_SECRET" => app.fetch("client_secret"), "WEBHOOK_SECRET" => app.fetch("webhook_secret") },
-        "api" => { "GITHUB_APP_PRIVATE_KEY" => app.fetch("pem").strip } }.each do |owner, secrets|
+        "api" => { "GITHUB_APP_PRIVATE_KEY" => app.fetch("pem").strip.gsub("\n") { "\\n" } } }.each do |owner, secrets|
         dir = @config.worker_dir(owner, @root)
         file = File.join(dir, ".secrets", @env)
         FileUtils.mkdir_p(File.dirname(file))
