@@ -111,10 +111,12 @@ class LocalTest < Minitest::Test
   end
 
   def test_the_index_of_what_is_at_github_is_published_once_and_again_after_a_change
-    with_data do |start, save, remote, git, *|
+    with_data do |start, save, remote, git, _, out|
       save.call("one")
       File.write(File.join(git.call("rev-parse", "--show-toplevel"), "a.yaml"), "not saved yet")
       2.times { start.call }
+      assert_operator out.string.index("✓ index     published"), :<, out.string.index("✓ index     up to date")
+      assert_includes out.string, "✓ data      database-local-sven\n"
       assert_equal "#{remote.call('rev-parse', 'main')} one", remote.call("show", "artifacts:index.json")
       assert_equal "entries.ndjson.gz\nindex.json", remote.call("ls-tree", "--name-only", "artifacts")
       assert_equal "1", remote.call("rev-list", "--count", "artifacts")
@@ -131,6 +133,7 @@ class LocalTest < Minitest::Test
       runner.fails = true
       start.call
       assert_includes out.string, "no editor"
+      assert_includes out.string, "• index     not made\n"
     end
   end
 

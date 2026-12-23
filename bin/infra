@@ -252,24 +252,25 @@ when "stage", "release"
     abort "\nstopped by you; run #{command} again to go on where things stand"
   end
 when "local"
-  local = Infra::Local.new(Infra::Config.load, root, name || ENV.fetch("USER"), github: Infra::GitHub.new(Infra::Runner.new))
+  steps = Infra::Steps.new($stdout)
+  local = Infra::Local.new(Infra::Config.load, root, name || ENV.fetch("USER"), github: Infra::GitHub.new(Infra::Runner.new), steps: steps)
+  log = File.join(Infra::ROOT, ".tmp", "local.log")
+  FileUtils.mkdir_p(File.dirname(log))
+  servers = Infra::LocalServers.new(root, local.site_env, log: log, verbose: verbose, urls: local.urls, steps: steps)
+  only_setup = arguments[1] == "setup"
   begin
-    local.set_up
-  rescue Infra::Local::Error, Infra::GitHub::Error => e
-    abort e.message
-  end
-  unless arguments[1] == "setup"
-    log = File.join(Infra::ROOT, ".tmp", "local.log")
-    FileUtils.mkdir_p(File.dirname(log))
-    servers = Infra::LocalServers.new(root, local.site_env, log: log, verbose: verbose, urls: local.urls)
-    abort "running already, stop them first: #{servers.taken.map { |server, _, _, port| "#{server} (#{port})" }.join(', ')}" if servers.taken.any?
-    begin
+    unless only_setup
+      abort "running already, stop them first: #{servers.taken.map { |server, _, _, port| "#{server} (#{port})" }.join(', ')}" if servers.taken.any?
       proxy = Infra::LocalProxy.new(local.hosts).start
-    rescue Infra::LocalProxy::Error => e
-      abort e.message
     end
-    servers.run
-    proxy.stop
+    local.set_up
+    servers.run unless only_setup
+  rescue Infra::Local::Error, Infra::LocalProxy::Error, Infra::GitHub::Error => e
+    abort e.message
+  rescue Interrupt
+    abort "\nstopped"
+  ensure
+    proxy&.stop
   end
 when "deploy-app"
   config = Infra::Config.load

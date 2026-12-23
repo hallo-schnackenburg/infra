@@ -25,7 +25,7 @@ module Infra
     # The files the Workers of the editor read locally.
     SECRETS = %w[editor/server/.secrets/local editor/api/.secrets/local].freeze
 
-    def initialize(config, root, name, github:, runner: Runner.new, out: $stdout)
+    def initialize(config, root, name, github:, runner: Runner.new, out: $stdout, steps: Steps.new(out))
       @config = config
       @root = root
       @env = "local-#{name}"
@@ -33,7 +33,7 @@ module Infra
 
       @github = github
       @runner = runner
-      @out = out
+      @steps = steps
     end
 
     def slug = @config.data_repo_slug(@env)
@@ -51,21 +51,37 @@ module Infra
 
     def data_dir = File.join(@root, "database", "local")
 
+    # Two steps in front of those of the servers: the data, and the index made of them.
     def set_up
-      repository
-      checkout
+      step("data") do |line|
+        line.detail = "looking at #{slug}"
+        repository(line)
+        checkout(line)
+        slug.split("/").last
+      end
       index
       SECRETS.each { |file| settings(File.join(@root, file)) }
     end
 
     private
 
+    # The block says what the finished line says after the name, and maybe another mark than ok.
+    def step(name)
+      name = name.ljust(SERVERS.map { |server, *| server.size }.max)
+      line = @steps.start(name)
+      text, mark = yield line
+      line.done("#{name}  #{text}", mark: mark || :ok)
+    rescue Exception # rubocop:disable Lint/RescueException -- also Ctrl-C: the line must not stay half drawn
+      line&.failed
+      raise
+    end
+
     # Its workflow is switched off before the data come: it would check them with the code of dev, not with the one that is worked on. The index
     # it would make is made by `index`.
-    def repository
+    def repository(line)
       return if @github.repo_exists?(slug)
 
-      say "making #{slug}, a copy of #{@config.data_repo_source}"
+      line.detail = "making #{slug}, a copy of #{@config.data_repo_source}"
       @github.clone(@config.data_repo_source, *slug.split("/"), public: true, before_push: lambda {
         gh("api", "-X", "PUT", "repos/#{slug}/actions/permissions", "-F", "enabled=false")
       })
@@ -85,15 +101,15 @@ module Infra
       end
     end
 
-    def checkout
+    def checkout(line)
       if File.directory?(File.join(data_dir, ".git"))
         origin = run("git", "-C", data_dir, "remote", "get-url", "origin").strip
         raise Error, "#{data_dir} belongs to #{origin}, not to #{slug}" unless origin.end_with?("#{slug}.git")
 
         return
       end
+      line.detail = "cloning into #{data_dir}"
       run("git", "clone", "--quiet", "git@github.com:#{slug}.git", data_dir)
-      say "data in #{data_dir}"
     end
 
     # What the editor starts with: the index and the texts of all entries, on the branch `artifacts` (elsewhere the workflow of the data makes them). Without
@@ -102,26 +118,37 @@ module Infra
     INDEX = %w[index.json entries.ndjson.gz].freeze
 
     def index
+      step("index") do |line|
+        make_index(line)
+      rescue Error => e
+        @steps.note("the editor will start slowly, its index could not be made: #{e.message}", :yellow)
+        ["not made", :todo]
+      end
+    end
+
+    def make_index(line)
+      line.detail = "fetching the data"
       git("fetch", "--quiet", "origin")
       commit = git("rev-parse", "origin/main")
       Dir.mktmpdir do |dir|
+        line.detail = "reading the entries"
         git("archive", "--output", File.join(dir, "data.tar"), commit)
         run("tar", "-xf", File.join(dir, "data.tar"), "-C", dir)
         run("npm", "run", "--silent", "build-index", "--workspace", "@editor/core", "--", dir, commit, File.join(dir, "made"), chdir: File.join(@root, "editor"))
-        publish(INDEX.map { |file| "100644 blob #{git('hash-object', '-w', File.join(dir, 'made', file))}\t#{file}\n" }.join, commit)
+        line.detail = "publishing"
+        publish(INDEX.map { |file| "100644 blob #{git('hash-object', '-w', File.join(dir, 'made', file))}\t#{file}\n" }.join, commit) ? "published" : "up to date"
       end
-    rescue Error => e
-      say "the editor will start slowly, its index could not be made: #{e.message}"
     end
 
-    # A commit after the last one on the branch, unless it says the same.
+    # A commit after the last one on the branch; false if it would say the same.
     def publish(files, commit)
       tree = git("mktree", stdin: files)
       last = git("for-each-ref", "--format=%(objectname) %(tree)", "refs/remotes/origin/artifacts").split
-      return if last.last == tree
+      return false if last.last == tree
 
       made = git("commit-tree", tree, *(["-p", last.first] if last.any?), "-m", "Artifacts of #{commit}")
       git("push", "--quiet", "origin", "#{made}:refs/heads/artifacts")
+      true
     end
 
     def git(*args, **options) = run("git", "-C", data_dir, *args, **options).strip
@@ -150,7 +177,7 @@ module Infra
       result.out
     end
 
-    def say(text) = @out.puts(text)
+    def say(text) = @steps.note(text, nil)
   end
 
   # Runs the servers of Local until Ctrl-C. Each is a step until it can be reached, then a line with its address; after that only what matters is shown
