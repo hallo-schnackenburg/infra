@@ -209,6 +209,14 @@ class LocalTest < Minitest::Test
     end
   end
 
+  def test_the_bindings_wrangler_lists_again_are_not_shown
+    table = ["⎔ Connection status updated", "Your Worker has access to the following bindings:", "Binding                Resource                  Mode",
+             "env.HUB (Hub, defined in schnackenburg-editor-worker)   Durable Object   local [connected]", 'env.S3_BUCKET ("(hidden)")   Environment Variable   local', "[wrangler:info] - http://127.0.0.1:8790"]
+    servers(["one", server("a", table + ["env is missing"], free_port)]) do |out|
+      assert_equal ["one  env is missing"], out.lines.map(&:chomp).grep(/\Aone  (?!ended)/)
+    end
+  end
+
   def test_every_line_is_shown_when_asked_for
     servers(["one", server("bindings", "[wrangler:info] GET / 200 OK (3ms)", free_port)], verbose: true) do |out|
       %w[bindings 200].each { |text| assert_includes out, text }

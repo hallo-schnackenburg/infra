@@ -184,8 +184,9 @@ module Infra
   # (what an app reports, a site built again, a failure), with the name of the server in front. Everything they say is in the log. One that ends does not
   # stop the others. `verbose` shows every line.
   class LocalServers
-    # What the tools say in passing: requests that went well, reloads, their own state.
-    NOISE = [/\A\s*\z/, /\A\[wrangler:info\] (Ready on|[A-Z]+ \S+ [1-4]\d\d\b)/, /\A⎔ /, /\[vite\].*(hmr|page reload|optimized|new dependencies)/, /\A\s*➜/, /\AServing http/].freeze
+    # What the tools say in passing: requests that went well, reloads, their own state. Wrangler lists the bindings of a Worker again whenever another one
+    # it needs comes or goes.
+    NOISE = [/\A\s*\z/, /\A\[wrangler:info\] (Ready on|- http|[A-Z]+ \S+ [1-4]\d\d\b)/, /\A⎔ /, /\AYour Worker has access to/, /\ABinding\s+Resource/, /\Aenv\.\w+ \(/, /\AUsing secrets defined in/, /\[vite\].*(hmr|page reload|optimized|new dependencies)/, /\A\s*➜/, /\AServing http/].freeze
     # Said before a server is ready, this is shown at once: it may never get ready.
     TROUBLE = /\berror\b|\bfailed\b|\A!!/i
     COLOR = /\e\[[\d;]*[A-Za-z]/
