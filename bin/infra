@@ -11,7 +11,7 @@ USAGE = <<~TEXT
          bin/infra apply --env dev|staging|test|production [--root DIR] [--dry-run] [--only APP,APP]
          bin/infra stage editor|id
          bin/infra release editor|id
-         bin/infra local [setup] [--name NAME]
+         bin/infra local [setup] [--name NAME] [--verbose]
          bin/infra deploy-app
          bin/infra editor-app --env dev|staging|test|production
          bin/infra backup --env dev|staging|production [--dry-run] [--allow-removals]
@@ -33,6 +33,7 @@ USAGE = <<~TEXT
               Needs a signed-in `gh` with write access to the repository.
     local     runs all apps on this machine (Ctrl-C stops them) with data of your own: the repository database-local-<name>, a copy of
               database-dev, checked out in database/local. The first run makes it; `local setup` only does that. NAME is your user name if not given.
+              Shows what matters; every line of the apps is in infra/.tmp/local.log, or shown with --verbose.
     deploy-app  makes the GitHub App the workflows deploy with (schnackenburg-deploy) through GitHub's manifest flow: opens a page, you press
               "Create GitHub App" once at GitHub; id and private key go to .secrets/ and `apply` sets them as Actions secrets of the repositories.
               Then install the app in the organization (the link is shown).
@@ -59,6 +60,7 @@ dry_run = false
 only = nil
 allow_removals = false
 fast = false
+verbose = false
 date = nil
 name = nil
 parser = OptionParser.new do |o|
@@ -70,6 +72,7 @@ parser = OptionParser.new do |o|
   o.on("--date DAY") { |day| date = day }
   o.on("--name NAME") { |value| name = value }
   o.on("--fast") { fast = true }
+  o.on("--verbose") { verbose = true }
 end
 arguments = parser.parse(ARGV)
 command = arguments.first
@@ -255,9 +258,10 @@ when "local"
     abort e.message
   end
   unless arguments[1] == "setup"
-    servers = Infra::LocalServers.new(root, local.site_env)
+    log = File.join(Infra::ROOT, ".tmp", "local.log")
+    FileUtils.mkdir_p(File.dirname(log))
+    servers = Infra::LocalServers.new(root, local.site_env, log: log, verbose: verbose)
     abort "running already, stop them first: #{servers.taken.map { |server, _, _, port| "#{server} (#{port})" }.join(', ')}" if servers.taken.any?
-    Infra::Local::SERVERS.each { |server, _, _, port| puts "#{server.ljust(8)} http://localhost:#{port}" }
     servers.run
   end
 when "deploy-app"

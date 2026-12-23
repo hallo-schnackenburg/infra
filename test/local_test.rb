@@ -75,12 +75,53 @@ class LocalTest < Minitest::Test
     server&.close
   end
 
-  def test_the_servers_say_their_name_get_the_data_and_are_stopped
+  def servers(*scripts, log: nil, verbose: false)
     Dir.mktmpdir do |root|
       out = StringIO.new
-      Infra::LocalServers.new(root, { "CONTENTS_DIR" => "/data" }, servers: [["one", ".", ["sh", "-c", "echo $CONTENTS_DIR"], 1], ["three", ".", ["sh", "-c", "exit 3"], 2]], out: out).run
-      assert_includes out.string, "one   | /data\n"
-      assert_includes out.string, "three | ended (3)\n"
+      list = scripts.map { |name, script, port, says| [name, ".", ["ruby", "-e", script], port || script[/'127\.0\.0\.1', (\d+)/, 1].to_i, says] }
+      Infra::LocalServers.new(root, { "CONTENTS_DIR" => "/data" }, servers: list, out: out, log: log && File.join(root, "log"), verbose: verbose).run
+      yield out.string, (File.read(File.join(root, "log")) if log)
+    end
+  end
+
+  def free_port = TCPServer.open("127.0.0.1", 0) { |server| server.addr[1] }
+
+  # A server that is up for a moment and says something before and after.
+  def server(before, after, port)
+    "$stdout.sync = true; require 'socket'; puts #{before.inspect}; s = TCPServer.new('127.0.0.1', #{port}); sleep 0.5; puts #{after.inspect}; sleep 0.2"
+  end
+
+  def test_only_the_address_and_what_matters_is_shown_and_the_log_has_everything
+    port = free_port
+    after = ["[wrangler:info] GET / 200 OK (3ms)", "[wrangler:info] GET /me 401 Unauthorized (3ms)", "[wrangler:info] GET /x 500 Internal Server Error (3ms)", "", "Dein Code: 123"]
+    servers(["one", server("\e[33mbindings\e[0m", after, port)], log: true) do |out, log|
+      assert_includes out, "✓ one  http://localhost:#{port}\n"
+      assert_includes out, "one  [wrangler:info] GET /x 500"
+      assert_includes out, "one  Dein Code: 123\n"
+      %w[bindings 200 401].each { |text| refute_includes out, text }
+      %w[bindings 200 401 500].each { |text| assert_includes log, text }
+      assert_includes log, "one | bindings\n"
+    end
+  end
+
+  def test_every_line_is_shown_when_asked_for
+    servers(["one", server("bindings", "[wrangler:info] GET / 200 OK (3ms)", free_port)], verbose: true) do |out|
+      %w[bindings 200].each { |text| assert_includes out, text }
+    end
+  end
+
+  def test_a_server_is_ready_when_it_says_so
+    servers(["one", server("table", ["more of the table", "Ready on x", "hello"], port = free_port), port, /Ready on/]) do |out|
+      refute_includes out, "table"
+      assert_operator out.index("✓ one"), :<, out.index("one  ended")
+    end
+  end
+
+  def test_one_that_ends_before_it_is_ready_shows_what_it_said_and_gets_the_data
+    servers(["one", "puts ENV['CONTENTS_DIR']; exit 3", free_port], ["three", server("a", "b", free_port)]) do |out|
+      assert_includes out, "✗ one    ended (3)\n"
+      assert_includes out, "one    /data\n"
+      assert_includes out, "✓ three"
     end
   end
 end

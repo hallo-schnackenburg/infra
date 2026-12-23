@@ -116,7 +116,7 @@ there back into `dev`; an urgent one for production right into `main` (admins ma
 
 ## A developer's own environment
 
-`bin/infra local` runs all apps on this machine (Ctrl-C stops them). The data are a repository of one's own, `database-local-<name>`: a copy of `database-dev`, made by the first run and
+`bin/infra local` runs all apps on this machine (Ctrl-C stops them). It shows the addresses and what matters; every line of the apps is in `.tmp/local.log`, or shown with `--verbose`. The data are a repository of one's own, `database-local-<name>`: a copy of `database-dev`, made by the first run and
 checked out in `database/local`. Nothing done there reaches dev. It writes `DATA_REPO` and `KEEP_FILES` into `.secrets/local` of the two Workers of the editor; the pictures are in the
 bucket of dev, where a local Worker puts new ones but deletes none (what no entry of dev refers to is swept there after a week). The workflow of the repository is off: it would check
 the data with the code of dev. One thing is by hand: the new repository has to be added to the GitHub App schnackenburg-editor-dev (the command says where).

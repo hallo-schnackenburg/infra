@@ -48,8 +48,11 @@ module Infra
 
     def title(text) = @out.puts("", paint(text, :bold), "")
 
-    # A line of its own, above the running steps.
-    def note(text) = @lock.synchronize { draw(paint(text, :dim)) }
+    # A line of its own, above the running steps. `color` is one of COLORS, nil for none.
+    def note(text, color = :dim) = @lock.synchronize { draw(color ? paint(text, color) : text) }
+
+    # Text in a color, for a part of a note.
+    def painted(text, color) = paint(text, color)
 
     # Runs the block as a step named `text`. A string the block returns is what the finished line says instead; the step gives back what the block returned.
     def step(text)
