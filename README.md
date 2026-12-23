@@ -38,8 +38,8 @@ with the exact values).
 | The bucket and its CORS rules (the addresses from `wrangler.toml` of the editor Worker) | S3 API of Hetzner, signed in `lib/infra/s3.rb` (safe to repeat) | S3 keys in `editor/server/.secrets/<env>` |
 | The backup (`backup` in `infra.yaml`): the bucket at Scaleway, the Actions secrets `SCW_ACCESS_KEY`, `SCW_SECRET_KEY`, `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` of this repository, and `S3_ACCESS_KEY_ID`/`S3_SECRET_ACCESS_KEY` of its environment `<env>` (made when missing) | S3 API of Scaleway, `gh secret set` (values through stdin), `gh api` | `SCW_ACCESS_KEY`, `SCW_SECRET_KEY` in `.env` (an API key of the Scaleway project, made in its console), the S3 keys in `editor/server/.secrets/<env>` |
 | Web Analytics (production only): the token of an app's site at Cloudflare (`analytics` in `infra.yaml`) in its repository variable `WEB_ANALYTICS_TOKEN`, which the workflow `build` writes into the pages (not into previews). The sites are made by hand in the dashboard (Web Analytics › Add a site): Cloudflare refuses its API for them to our tokens | `gh variable set` | the token in `infra.yaml` |
-| Rulesets: `main` requires the check `test` (apps with `required_check`); apps with `dev_branch` also: `dev` requires `test`, `main` requires `from-dev` (only a pull request from `dev` goes into `main`); admins may bypass | `gh api` | `gh` signed in as an admin; the repository is public or the plan allows rulesets |
-| Branch `dev` (apps with `dev_branch`), made from `main` when missing | `gh api` | `gh` signed in with write access |
+| Rulesets: `main` requires the check `test` (apps with `required_check`); apps with `dev_branch` also: `dev` requires `test`, `main` requires `from-staging` (only a pull request from `staging` goes into `main`); admins may bypass | `gh api` | `gh` signed in as an admin; the repository is public or the plan allows rulesets |
+| Branches `dev` and `staging` (apps with `dev_branch`), made from `main` and `dev` when missing | `gh api` | `gh` signed in with write access |
 | Default branch `dev` (apps with `dev_branch`): new pull requests go there; the rulesets about `main` name it explicitly and are changed first | `gh api` | `gh` signed in as an admin |
 | The data repository (`data_repo`): made when missing (public, empty), and allowed to use the secrets of the organization its workflow needs (`data_repo_secrets`). Its workflow is written by `sync-templates` of the editor (`data-repos.yaml`) | `gh api` | `gh` signed in as an owner of the organization |
 | What the end-to-end tests need (only `test`): the password of the test sign-in and the secret of the upload links in the environment `test` of this repository, the schnackenburg-deploy app | `gh secret set` | the files `.secrets/test` of `id` and `editor/api` |
@@ -109,13 +109,26 @@ service, as the authentication at Brevo does). `--dry-run` shows such an item as
 at any time continues where things stand.
 
 
+## The way of a change
+
+`local` (own machine) → branch `dev` (deployed to dev and test) → `bin/infra stage editor` (branch `staging`, deployed to staging; it stands still in between, for reviews and demos)
+→ `bin/infra release editor` (pull request from `staging` into `main`, deployed to production). A fix of what is looked at on staging goes right into the branch `staging`, and from
+there back into `dev`; an urgent one for production right into `main` (admins may), and from there into both.
+
+## A developer's own environment
+
+`bin/infra local` runs all apps on this machine (Ctrl-C stops them). The data are a repository of one's own, `database-local-<name>`: a copy of `database-dev`, made by the first run and
+checked out in `database/local`. Nothing done there reaches dev. It writes `DATA_REPO` and `KEEP_FILES` into `.secrets/local` of the two Workers of the editor; the pictures are in the
+bucket of dev, where a local Worker puts new ones but deletes none (what no entry of dev refers to is swept there after a week). The workflow of the repository is off: it would check
+the data with the code of dev. One thing is by hand: the new repository has to be added to the GitHub App schnackenburg-editor-dev (the command says where).
+
 ## Short-lived environments
 
-Besides `dev` and `production` there are `pr-<number>` (a pull request) and `local-<name>` (a developer). They have no domains, DNS, rulesets or
+Besides the lasting ones there is `pr-<number>` (a pull request). They have no domains, DNS, rulesets or
 global items: `apply --env pr-12 [--only id]` makes only what belongs to them, a D1 database (`schnackenburg-id-pr-12`), the secrets of their Workers
 (copied from the files of `dev`, random ones fresh) and a clone of the data repository of dev in `sandbox_org` (`database-pr-12`). The Workers
 themselves are made by the deploy of the pull request.
 
 `destroy --env pr-12 [--dry-run] [--only APP]` deletes Workers, D1 databases and the clone of that environment; it refuses `dev` and `production`,
 and deletes only names that end in `-pr-12`. Deleting the clone needs the scope `delete_repo` for `gh` (`gh auth refresh -s delete_repo`).
-`prune [--dry-run]` finds the `pr-<number>` environments whose pull request is no longer open and takes them down; `local-<name>` is never touched.
+`prune [--dry-run]` finds the `pr-<number>` environments whose pull request is no longer open and takes them down.

@@ -163,8 +163,8 @@ class PlanTest < Minitest::Test
 
   def test_what_is_there_is_ok_and_a_wrong_database_id_is_synced
     domains, = everything("dev")
-    all_rulesets = @config.app_names.to_h { |a| ["hallo-schnackenburg/#{a}", ["main requires test", "dev requires test", "main requires from-dev"]] }
-    runner = FakeRunner.new(databases: [{ "uuid" => UUID, "name" => "schnackenburg-id-dev" }], rulesets: all_rulesets, branches: %w[hallo-schnackenburg/id:dev hallo-schnackenburg/editor:dev])
+    all_rulesets = @config.app_names.to_h { |a| ["hallo-schnackenburg/#{a}", ["main requires test", "dev requires test", "main requires from-staging"]] }
+    runner = FakeRunner.new(databases: [{ "uuid" => UUID, "name" => "schnackenburg-id-dev" }], rulesets: all_rulesets, branches: %w[id:dev id:staging editor:dev editor:staging].map { |b| "hallo-schnackenburg/#{b}" })
     plan = plan("dev", http: FakeHttp.new(domains), runner: runner)
     assert_equal [:ok], (statuses(plan, "pages").values + statuses(plan, "domain").values + statuses(plan, "ruleset").values + statuses(plan, "branch").values).uniq - []
     assert_equal({ "schnackenburg-id-dev" => :sync }, statuses(plan, "d1"))
@@ -494,7 +494,7 @@ class PlanTest < Minitest::Test
   def test_what_nobody_watches_has_no_backup
     assert_equal({}, statuses(plan("test"), "backup"))
     refute_empty statuses(plan("dev"), "backup")
-    assert_equal %w[dev production], @config.watched_env_names
+    assert_equal %w[dev staging production], @config.watched_env_names
   end
 
   def test_the_signing_key_of_id_is_made_as_id_makes_it
@@ -844,14 +844,14 @@ class PlanTest < Minitest::Test
   end
 
   def test_a_rule_that_is_about_the_default_branch_is_made_about_main_before_dev_becomes_the_default
-    rules = ["main requires test", "dev requires test", "main requires from-dev"]
+    rules = ["main requires test", "dev requires test", "main requires from-staging"]
     repos = { "hallo-schnackenburg/editor" => rules, "hallo-schnackenburg/id" => rules }
     runner = FakeRunner.new(rulesets: repos, branches: %w[hallo-schnackenburg/id:dev hallo-schnackenburg/editor:dev], default_branch: "main",
-                            ruleset_refs: { "main requires test" => "~DEFAULT_BRANCH", "main requires from-dev" => "~DEFAULT_BRANCH" })
+                            ruleset_refs: { "main requires test" => "~DEFAULT_BRANCH", "main requires from-staging" => "~DEFAULT_BRANCH" })
     plan = plan("dev", runner: runner)
     stale = plan.items.select { |i| i.kind == "ruleset" && i.status == :sync }
-    assert_equal ["hallo-schnackenburg/editor: main requires from-dev", "hallo-schnackenburg/editor: main requires test",
-                  "hallo-schnackenburg/id: main requires from-dev", "hallo-schnackenburg/id: main requires test"], stale.map(&:title).sort
+    assert_equal ["hallo-schnackenburg/editor: main requires from-staging", "hallo-schnackenburg/editor: main requires test",
+                  "hallo-schnackenburg/id: main requires from-staging", "hallo-schnackenburg/id: main requires test"], stale.map(&:title).sort
     defaults = plan.items.select { |i| i.kind == "default_branch" }
     assert_equal [:sync, :sync], defaults.map(&:status)
     editor_items = plan.items.select { |i| i.title.start_with?("hallo-schnackenburg/editor") }
@@ -869,26 +869,26 @@ class PlanTest < Minitest::Test
 
   def test_the_repositories_that_release_through_dev_get_the_branch_and_two_more_rulesets
     plan = plan("dev")
-    assert_equal({ "hallo-schnackenburg/id: dev" => :create, "hallo-schnackenburg/editor: dev" => :create }, statuses(plan, "branch"))
+    assert_equal({ "hallo-schnackenburg/id: dev" => :create, "hallo-schnackenburg/id: staging" => :create, "hallo-schnackenburg/editor: dev" => :create, "hallo-schnackenburg/editor: staging" => :create }, statuses(plan, "branch"))
     rulesets = statuses(plan, "ruleset").keys
     %w[id editor].each do |repo|
       assert_includes rulesets, "hallo-schnackenburg/#{repo}: main requires test"
       assert_includes rulesets, "hallo-schnackenburg/#{repo}: dev requires test"
-      assert_includes rulesets, "hallo-schnackenburg/#{repo}: main requires from-dev"
+      assert_includes rulesets, "hallo-schnackenburg/#{repo}: main requires from-staging"
     end
-    refute(rulesets.any? { |title| title.include?("news: dev") || title.include?("news: main requires from-dev") })
+    refute(rulesets.any? { |title| title.include?("news: dev") || title.include?("news: main requires from-staging") })
     commands = plan.items.flat_map(&:commands)
     assert_includes commands, "gh api -X POST repos/hallo-schnackenburg/editor/git/refs -f ref=refs/heads/dev -f sha=$(gh api repos/hallo-schnackenburg/editor/git/ref/heads/main --jq .object.sha)"
     dev = commands.find { |c| c.start_with?("gh api -X POST repos/hallo-schnackenburg/editor/rulesets") && c.include?("refs/heads/dev") }
     assert_includes dev, %("context": "test")
-    from_dev = commands.find { |c| c.start_with?("gh api -X POST repos/hallo-schnackenburg/id/rulesets") && c.include?(%("context": "from-dev")) }
+    from_dev = commands.find { |c| c.start_with?("gh api -X POST repos/hallo-schnackenburg/id/rulesets") && c.include?(%("context": "from-staging")) }
     assert_includes from_dev, "refs/heads/main"
   end
 
   def test_the_branch_dev_is_made_from_main_when_it_is_missing
-    runner = FakeRunner.new(branches: %w[hallo-schnackenburg/id:dev])
+    runner = FakeRunner.new(branches: %w[hallo-schnackenburg/id:dev hallo-schnackenburg/id:staging])
     plan = plan("dev", runner: runner)
-    assert_equal({ "hallo-schnackenburg/id: dev" => :ok, "hallo-schnackenburg/editor: dev" => :create }, statuses(plan, "branch"))
+    assert_equal({ "hallo-schnackenburg/id: dev" => :ok, "hallo-schnackenburg/id: staging" => :ok, "hallo-schnackenburg/editor: dev" => :create, "hallo-schnackenburg/editor: staging" => :create }, statuses(plan, "branch"))
     plan.items.find { |i| i.kind == "branch" && i.status == :create }.action.call
     assert_includes runner.calls, ["gh", "api", "-X", "POST", "repos/hallo-schnackenburg/editor/git/refs", "-f", "ref=refs/heads/dev", "-f", "sha=abc123"]
   end
@@ -906,13 +906,13 @@ class PlanTest < Minitest::Test
     [plan("dev", runner: runner).items.find { |i| i.title == "GitHub App #{slug}" }, runner]
   end
 
-  ACTIONS_SYNC_REPOS = %w[database-dev database-test database-production].freeze
+  ACTIONS_SYNC_REPOS = %w[database-dev database-staging database-test database-production].freeze
 
   def test_another_app_that_is_not_installed_is_left_to_the_person
     item, = other_app("actions-sync-across-consumers")
     assert_equal :manual, item.status
     assert_includes item.detail, "https://github.com/apps/actions-sync-across-consumers"
-    assert_includes item.detail, "database-dev, database-test, database-production"
+    assert_includes item.detail, "database-dev, database-staging, database-test, database-production"
   end
 
   def test_an_app_on_all_repositories_is_ok
@@ -928,18 +928,18 @@ class PlanTest < Minitest::Test
   def test_only_the_missing_repositories_are_added
     item, runner = other_app("actions-sync-across-consumers", installations: [selected_app("actions-sync-across-consumers")], app_repos: ["database-dev"])
     assert_equal :create, item.status
-    assert_equal "adds database-test, database-production", item.detail
+    assert_equal "adds database-staging, database-test, database-production", item.detail
     item.action.call
     assert_includes runner.calls, ["gh", "api", "-X", "PUT", "user/installations/7/repositories/42"]
-    assert_equal 2, runner.calls.count { |c| c[0..3] == ["gh", "api", "-X", "PUT"] }
+    assert_equal 3, runner.calls.count { |c| c[0..3] == ["gh", "api", "-X", "PUT"] }
   end
 
   def test_when_gh_cannot_tell_which_repositories_are_there_all_are_added
     item, runner = other_app("actions-sync-across-consumers", installations: [selected_app("actions-sync-across-consumers")])
     assert_equal :create, item.status
-    assert_includes item.detail, "adds database-dev, database-test, database-production (cannot tell"
+    assert_includes item.detail, "adds database-dev, database-staging, database-test, database-production (cannot tell"
     item.action.call
-    assert_equal 3, runner.calls.count { |c| c[0..3] == ["gh", "api", "-X", "PUT"] }
+    assert_equal 4, runner.calls.count { |c| c[0..3] == ["gh", "api", "-X", "PUT"] }
   end
 
   def test_the_apps_are_looked_at_in_the_first_environment_only

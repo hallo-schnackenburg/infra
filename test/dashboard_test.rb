@@ -28,7 +28,7 @@ class DashboardTest < Minitest::Test
           { "workflowName" => "validate", "conclusion" => "failure", "status" => "completed", "createdAt" => "2026-12-20T20:40:00Z", "event" => "push", "headBranch" => "submission/x", "url" => "u3" }
         ]
         Result.new(out: JSON.generate(runs), err: "", ok: true)
-      in ["gh", "api", %r{compare/main\.\.\.dev}, *] then Result.new(out: "3\n", err: "", ok: true)
+      in ["gh", "api", %r{compare/main\.\.\.staging}, *] then Result.new(out: "3\n", err: "", ok: true)
       in ["gh", "api", %r{/commits/artifacts}, *] then Result.new(out: "2026-12-19T10:00:00Z\n", err: "", ok: true)
       end
     end
@@ -83,7 +83,7 @@ class DashboardTest < Minitest::Test
     assert_equal [{ app: "website (wp)", env: "production", url: "https://schnackenburg.de/", status: 503, ms: 2361, health: nil, replaced_by: "website" }],
                  sites.select { |s| s[:replaced_by] }
     html = Infra::Dashboard.render(dashboard(http: http).collect)
-    assert_match %r{<tr><td>website \(wp\)</td><td>–</td><td><a href="https://schnackenburg.de/"><span class="s bad">503</span></a> <span class="muted">2.361 ms</span></td></tr>}, html
+    assert_match %r{<tr><td>website \(wp\)</td><td>–</td><td>–</td><td><a href="https://schnackenburg.de/"><span class="s bad">503</span></a> <span class="muted">2.361 ms</span></td></tr>}, html
     assert_match %r{<g class="node ok" [^>]*><rect[^>]*/><text[^>]*>website</text>}, html, "the old site does not make website look broken"
   end
 
@@ -163,7 +163,8 @@ class DashboardTest < Minitest::Test
     assert_equal({ env: "dev", bucket: "schnackenburg-database-dev", files: 2, bytes: 8, backup: "schnackenburg-backup-dev", backup_files: 1, backup_bytes: 31,
                    accounts: "accounts/2026-12-20.sql", data: nil, gone: 1 }, dev)
     assert_equal "keys missing", data[:storage].find { |r| r[:env] == "production" }[:error]
-    assert_equal [{ env: "dev", name: "schnackenburg-id-dev", bytes: 98_304, tables: 7 }, { env: "production", name: "schnackenburg-id-production", error: "missing" }], data[:d1]
+    assert_equal [{ env: "dev", name: "schnackenburg-id-dev", bytes: 98_304, tables: 7 }, { env: "staging", name: "schnackenburg-id-staging", error: "missing" },
+                  { env: "production", name: "schnackenburg-id-production", error: "missing" }], data[:d1]
     assert_equal [{ app: "id", repo: "hallo-schnackenburg/id", ahead: 3 }, { app: "editor", repo: "hallo-schnackenburg/editor", ahead: 3 }], data[:releases]
     assert_equal %w[schnackenburg-api-worker-pr-12 schnackenburg-id-worker-local-sven], data[:ephemeral].map { |r| r[:name] }
     assert_equal Time.utc(2026, 12, 19, 10), data[:data].first[:built]
@@ -174,7 +175,7 @@ class DashboardTest < Minitest::Test
 def test_the_last_clean_up_of_the_store_with_what_it_deleted_and_a_failed_one_as_failed
   sweep = dashboard.collect[:sweep]
   assert_equal({ env: "dev", script: "schnackenburg-api-worker-dev", at: Time.utc(2026, 12, 20, 2, 40), status: "success", cpu_ms: 1377, deleted: 3, total: 120, left: 2 }, sweep[0])
-  assert_equal({ env: "production", script: "schnackenburg-api-worker-production", at: Time.utc(2026, 12, 18, 2, 40), status: "exceededCpu", cpu_ms: 51, deleted: nil, total: nil, left: nil }, sweep[1])
+  assert_equal({ env: "production", script: "schnackenburg-api-worker-production", at: Time.utc(2026, 12, 18, 2, 40), status: "exceededCpu", cpu_ms: 51, deleted: nil, total: nil, left: nil }, sweep.last)
   html = page
   assert_includes html, "<h2>Aufräumen</h2>"
   assert_includes html, "3 von 120"

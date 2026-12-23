@@ -83,9 +83,9 @@ module Infra
     end
 
     # The branches whose runs are shown (pull requests and suggestions have their own branches and are left out).
-    BRANCHES = %w[main dev].freeze
+    BRANCHES = %w[main staging dev].freeze
 
-    # The newest run of every workflow on main and dev of every repository (the apps, the data repositories, infra).
+    # The newest run of every workflow on main, staging and dev of every repository (the apps, the data repositories, infra).
     def runs
       repos = (@config.app_names.map { |app| @config.apps.fetch(app).fetch("repo") }.uniq.map { |repo| "#{@config.org}/#{repo}" } +
                envs.map { |env| @config.data_repo_slug(env) } + [@config.infra_repo]).uniq
@@ -104,11 +104,11 @@ module Infra
       end.flat_map(&:value).sort_by { |run| [run[:repo].to_s, run[:workflow].to_s, run[:branch].to_s] }
     end
 
-    # How far `dev` is ahead of `main` for the apps that release through `dev`.
+    # How far `staging` is ahead of `main` for the apps that release through it.
     def releases
       @config.app_names.select { |app| @config.apps.fetch(app)["dev_branch"] }.map do |app|
         repo = "#{@config.org}/#{@config.apps.fetch(app).fetch('repo')}"
-        result = @runner.run("gh", "api", "repos/#{repo}/compare/main...dev", "--jq", ".ahead_by")
+        result = @runner.run("gh", "api", "repos/#{repo}/compare/main...staging", "--jq", ".ahead_by")
         next { app: app, repo: repo, error: result.err.strip.lines.first.to_s.strip } unless result.ok
 
         { app: app, repo: repo, ahead: result.out.strip.to_i }
@@ -358,7 +358,7 @@ end
 
       def releases
         rows = Array(@d[:releases])
-        body = table(["App", ["dev vor main", "num"]], rows.map do |r|
+        body = table(["App", ["staging vor main", "num"]], rows.map do |r|
           next [h(r[:app]), [h(r[:error]), "wrap"]] if r[:error]
 
           [h(r[:app]), [dot(r[:ahead].zero? ? "ok" : "warn", "#{r[:ahead]} #{r[:ahead] == 1 ? 'Commit' : 'Commits'}"), "num"]]

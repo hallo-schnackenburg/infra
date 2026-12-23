@@ -392,19 +392,19 @@ module Infra
         wanted << ["main requires #{check}", check, main] if check
         if dev_branch
           wanted << ["dev requires #{check}", check, "refs/heads/dev"] if check
-          wanted << ["main requires #{DEV_CHECK}", DEV_CHECK, main]
+          wanted << ["main requires #{STAGING_CHECK}", STAGING_CHECK, main]
         end
         say("GitHub: rulesets of #{repo}")
         begin
           details = dev_branch ? @github.ruleset_details(repo) : @github.ruleset_names(repo).to_h { |name| [name, nil] }
           present = details.keys
-          branch_there = dev_branch && @github.branch_exists?(repo, "dev")
+          branches = dev_branch ? { "dev" => "main", "staging" => "dev" }.map { |branch, from| [branch, from, @github.branch_exists?(repo, branch)] } : []
           default = dev_branch && @github.default_branch(repo)
         rescue GitHub::Error => e
           add("ruleset", :manual, repo, e.message)
           next
         end
-        dev_branch_item(repo, branch_there) if dev_branch
+        branches.each { |branch, from, there| branch_item(repo, branch, from, there) }
         wanted.each do |name, required, ref|
           if present.include?(name)
             current = details[name]
@@ -436,16 +436,17 @@ module Infra
       end
     end
 
-    # The check that lets only a pull request from `dev` into `main` (the job of .github/workflows/from-dev.yml).
-    DEV_CHECK = "from-dev"
+    # The check that lets only a pull request from `staging` into `main` (the job of .github/workflows/from-staging.yml).
+    STAGING_CHECK = "from-staging"
 
-    # The branch `dev` of a repository that releases through it: what is deployed to dev. It is made from `main` when missing.
-    def dev_branch_item(repo, there)
-      return add("branch", :ok, "#{repo}: dev") if there
+    # The branches `dev` and `staging` of a repository that releases through them: what is deployed to the environment of that name. `dev` is made from `main`
+    # when missing, `staging` from `dev`.
+    def branch_item(repo, branch, from, there)
+      return add("branch", :ok, "#{repo}: #{branch}") if there
 
-      add("branch", :create, "#{repo}: dev", "made from main",
-          commands: ["gh api -X POST repos/#{repo}/git/refs -f ref=refs/heads/dev -f sha=$(gh api repos/#{repo}/git/ref/heads/main --jq .object.sha)"]) do
-        @github.create_branch(repo, "dev")
+      add("branch", :create, "#{repo}: #{branch}", "made from #{from}",
+          commands: ["gh api -X POST repos/#{repo}/git/refs -f ref=refs/heads/#{branch} -f sha=$(gh api repos/#{repo}/git/ref/heads/#{from} --jq .object.sha)"]) do
+        @github.create_branch(repo, branch, from: from)
       end
     end
 
@@ -699,7 +700,7 @@ module Infra
       return add("data", :ok, slug) if @github.repo_exists?(slug)
 
       add("data", :create, slug, "a copy of the main branch of #{source}", ready: -> { @github.repo_exists?(slug) ? nil : "GitHub has not finished the clone #{slug}" }) do
-        @github.clone(source, @config.sandbox_org, @config.data_repo(@env))
+        @github.clone(source, *slug.split("/"))
       end
     rescue GitHub::Error => e
       add("data", :manual, @config.data_repo_slug(@env), e.message.lines.first.to_s.strip)

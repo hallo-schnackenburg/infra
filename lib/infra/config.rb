@@ -67,7 +67,8 @@ module Infra
     # `database-dev`, `hallo-schnackenburg/database-dev`
     def data_repo(env) = ephemeral?(env) ? "database-#{env}" : format(@data.fetch("data_repo"), env: env)
 
-    def data_repo_slug(env) = "#{ephemeral?(env) ? sandbox_org : org}/#{data_repo(env)}"
+    # The one of a developer is in the organization itself: the GitHub App they sign in with is installed only there.
+    def data_repo_slug(env) = "#{env.to_s.start_with?("pr-") ? sandbox_org : org}/#{data_repo(env)}"
 
     # The secrets of the organization a data repository needs.
     def data_repo_secrets = @data.fetch("data_repo_secrets", [])

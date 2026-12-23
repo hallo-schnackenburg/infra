@@ -4,7 +4,7 @@ require "json"
 require "stringio"
 
 module Infra
-  # Puts the branch `dev` of a repository live without a click at GitHub: a pull request from `dev` into `main` (the one that is open, or a new one),
+  # Puts the branch `staging` of a repository live without a click at GitHub: a pull request from `staging` into `main` (the one that is open, or a new one),
   # merged when its required checks are green, then the deploy run of `main` is watched until it is done. All through `gh`.
   class Release
     class Error < StandardError; end
@@ -19,16 +19,32 @@ module Infra
       @timeout = timeout
     end
 
+    # Brings what is on `dev` to staging: merges the branch `dev` into `staging` and waits for the deploy. Returns the address of its run, or nil if there was nothing new.
+    def stage(app)
+      repo = repository(app)
+      sha = url = nil
+      @steps.title(repo)
+      @steps.step("Merge dev into staging") do
+        # 204, an empty answer: staging has all of dev already.
+        sha = gh("api", "-X", "POST", "repos/#{repo}/merges", "-f", "base=staging", "-f", "head=dev", "-f", "commit_message=Merge dev into staging", "--jq", ".sha").out.strip
+        sha.empty? ? "staging has all of dev already" : "Merged into staging"
+      end
+      return if sha.empty?
+
+      @steps.step("Deploy of staging") do
+        url = wait_for_deploy(repo, sha, "staging")
+        "Staging is up to date"
+      end
+      url
+    end
+
     # Returns the address of the deploy run that went through.
     def run(app)
-      settings = @config.apps.fetch(app) { raise Error, "unknown app #{app} (known: #{@config.app_names.join(', ')})" }
-      raise Error, "#{app} does not release through a branch dev (dev_branch in infra.yaml)" unless settings["dev_branch"]
-
-      repo = "#{@config.org}/#{settings.fetch('repo')}"
-      checks = [settings["required_check"], Plan::DEV_CHECK].compact
+      repo = repository(app)
+      checks = [@config.apps.fetch(app)["required_check"], Plan::STAGING_CHECK].compact
       number = sha = url = nil
       @steps.title(repo)
-      @steps.step("Pull request from dev into main") do
+      @steps.step("Pull request from staging into main") do
         number, text = pull_request(repo)
         text
       end
@@ -46,6 +62,13 @@ module Infra
 
     private
 
+    def repository(app)
+      settings = @config.apps.fetch(app) { raise Error, "unknown app #{app} (known: #{@config.app_names.join(', ')})" }
+      raise Error, "#{app} does not release through the branches dev and staging (dev_branch in infra.yaml)" unless settings["dev_branch"]
+
+      "#{@config.org}/#{settings.fetch('repo')}"
+    end
+
     def gh(*args)
       result = @runner.run("gh", *args)
       raise Error, "gh #{args.first(3).join(' ')}: #{(result.err.strip.empty? ? result.out : result.err).strip}" unless result.ok
@@ -53,16 +76,16 @@ module Infra
       result
     end
 
-    # [number, what to say about it]. The workflow release-pr.yml of the repository makes it with the first push to dev; it is made here if it is not there yet.
+    # [number, what to say about it]. The workflow release-pr.yml of the repository makes it with the first push to staging; it is made here if it is not there yet.
     def pull_request(repo)
-      ahead = gh("api", "repos/#{repo}/compare/main...dev", "--jq", ".ahead_by").out.strip.to_i
-      raise Error, "dev has nothing that main does not have yet" if ahead.zero?
+      ahead = gh("api", "repos/#{repo}/compare/main...staging", "--jq", ".ahead_by").out.strip.to_i
+      raise Error, "staging has nothing that main does not have yet" if ahead.zero?
 
-      open = gh("pr", "list", "--repo", repo, "--base", "main", "--head", "dev", "--state", "open", "--json", "number", "--jq", ".[0].number").out.strip
+      open = gh("pr", "list", "--repo", repo, "--base", "main", "--head", "staging", "--state", "open", "--json", "number", "--jq", ".[0].number").out.strip
       return [open.to_i, "Pull request ##{open} (#{ahead} #{ahead == 1 ? 'commit' : 'commits'})"] unless open.empty?
 
-      subjects = gh("api", "repos/#{repo}/compare/main...dev", "--jq", '.commits[].commit.message | split("\n")[0]').out.lines.map { |line| "- #{line.strip}" }
-      created = gh("pr", "create", "--repo", repo, "--base", "main", "--head", "dev", "--title", "Release dev", "--body", subjects.join("\n"))
+      subjects = gh("api", "repos/#{repo}/compare/main...staging", "--jq", '.commits[].commit.message | split("\n")[0]').out.lines.map { |line| "- #{line.strip}" }
+      created = gh("pr", "create", "--repo", repo, "--base", "main", "--head", "staging", "--title", "Release staging", "--body", subjects.join("\n"))
       number = created.out[%r{/pull/(\d+)}, 1] or raise Error, "gh pr create did not name the pull request: #{created.out.strip}"
       [number.to_i, "Pull request ##{number} (#{ahead} #{ahead == 1 ? 'commit' : 'commits'})"]
     end
@@ -101,17 +124,17 @@ module Infra
       raise Error, "GitHub does not name the merge commit of ##{number}"
     end
 
-    def wait_for_deploy(repo, sha)
+    def wait_for_deploy(repo, sha, branch = "main")
       waited = 0
       loop do
-        out = gh("run", "list", "--repo", repo, "--workflow", "deploy.yml", "--branch", "main", "--commit", sha, "--limit", "1", "--json", "status,conclusion,url").out
+        out = gh("run", "list", "--repo", repo, "--workflow", "deploy.yml", "--branch", branch, "--commit", sha, "--limit", "1", "--json", "status,conclusion,url").out
         found = JSON.parse(out.strip.empty? ? "[]" : out).first
         if found && found["status"] == "completed"
-          raise Error, "the deploy of production failed (#{found['conclusion']}): #{found['url']}" unless found["conclusion"] == "success"
+          raise Error, "the deploy of #{branch == "main" ? "production" : branch} failed (#{found['conclusion']}): #{found['url']}" unless found["conclusion"] == "success"
 
           return found["url"]
         end
-        raise Error, "the deploy of production did not finish in #{@timeout / 60} minutes: https://github.com/#{repo}/actions" if waited >= @timeout
+        raise Error, "the deploy of #{branch == "main" ? "production" : branch} did not finish in #{@timeout / 60} minutes: https://github.com/#{repo}/actions" if waited >= @timeout
 
         @sleeper.call(@poll)
         waited += @poll

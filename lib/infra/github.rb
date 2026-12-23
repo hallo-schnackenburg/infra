@@ -142,10 +142,11 @@ module Infra
     # A clone of the repository in another organization: an empty repository there, filled with the default branch of the source (a mirror, not a fork:
     # a token reaches one organization only, so a fork would need one that reads the source and writes the target; the two tokens are used one at a time).
     # The tokens go to git through its environment, never onto a command line.
-    def clone(source, org, name, branch: "main")
-      result = @runner.run("gh", "api", "-X", "POST", "orgs/#{org}/repos", "-f", "name=#{name}", "-F", "private=true", env: env_for(org))
+    def clone(source, org, name, branch: "main", public: false, before_push: nil)
+      result = @runner.run("gh", "api", "-X", "POST", "orgs/#{org}/repos", "-f", "name=#{name}", "-F", "private=#{!public}", env: env_for(org))
       raise Error, "gh api -X POST orgs/#{org}/repos: #{(result.err + result.out).strip}" unless result.ok
 
+      before_push&.call
       Dir.mktmpdir("infra-clone") do |dir|
         git(%W[git clone --bare --single-branch --branch #{branch} https://github.com/#{source}.git #{dir}/repo.git], source.split("/").first)
         git(%W[git -C #{dir}/repo.git push https://github.com/#{org}/#{name}.git refs/heads/#{branch}:refs/heads/#{branch}], org)

@@ -14,15 +14,17 @@ end
 
 USAGE = <<~TEXT
   Usage: bin/infra check|generate [--root DIR]
-         bin/infra apply --env dev|test|production|pr-<number>|local-<name> [--root DIR] [--dry-run] [--only APP,APP]
+         bin/infra apply --env dev|staging|test|production|pr-<number> [--root DIR] [--dry-run] [--only APP,APP]
          bin/infra destroy --env pr-<number>|local-<name> [--root DIR] [--dry-run] [--only APP,APP]
          bin/infra prune [--root DIR] [--dry-run]
+         bin/infra stage editor|id
          bin/infra release editor|id
+         bin/infra local [setup] [--name NAME]
          bin/infra deploy-app
-         bin/infra editor-app --env dev|test|production
+         bin/infra editor-app --env dev|staging|test|production
          bin/infra wrangler --app APP --env pr-<number>|local-<name> [--root DIR]
-         bin/infra backup --env dev|production [--dry-run] [--allow-removals]
-         bin/infra restore photos|accounts|data --env dev|production [--dry-run] [--date YYYY-MM-DD]
+         bin/infra backup --env dev|staging|production [--dry-run] [--allow-removals]
+         bin/infra restore photos|accounts|data --env dev|staging|production [--dry-run] [--date YYYY-MM-DD]
          bin/infra dashboard [--fast]
 
     check     compares the names in the files of the repositories with infra.yaml and prints every difference
@@ -37,9 +39,12 @@ USAGE = <<~TEXT
     destroy   takes a short-lived environment down: its Workers, D1 databases and the clone of the data repository. Refuses dev and production;
               only names ending in the environment's name are deleted. Needs a signed-in `gh` with the scope delete_repo.
     prune     takes down every pr-<number> whose pull request is no longer open (local-<name> is never touched).
-    release   puts the branch `dev` of an app live (production): opens the pull request from `dev` into `main` (or takes the open one), waits for
+    stage     brings what is on dev to staging: merges the branch `dev` of an app into `staging` and waits for the deploy.
+    release   puts the branch `staging` of an app live (production): opens the pull request from `staging` into `main` (or takes the open one), waits for
               its required checks, merges it and waits for the deploy of production. Stops at a failed check or a failed deploy and names the address.
               Needs a signed-in `gh` with write access to the repository.
+    local     runs all apps on this machine (Ctrl-C stops them) with data of your own: the repository database-local-<name>, a copy of
+              database-dev, checked out in database/local. The first run makes it; `local setup` only does that. NAME is your user name if not given.
     deploy-app  makes the GitHub App the workflows deploy with (schnackenburg-deploy) through GitHub's manifest flow: opens a page, you press
               "Create GitHub App" once at GitHub; id and private key go to .secrets/ and `apply` sets them as Actions secrets of the repositories.
               Then install the app in both organizations (the links are shown).
@@ -69,6 +74,7 @@ only = nil
 allow_removals = false
 fast = false
 date = nil
+name = nil
 app = nil
 parser = OptionParser.new do |o|
   o.on("--root DIR") { |dir| root = File.expand_path(dir) }
@@ -78,6 +84,7 @@ parser = OptionParser.new do |o|
   o.on("--only LIST") { |list| only = list.split(",").map(&:strip) }
   o.on("--allow-removals") { allow_removals = true }
   o.on("--date DAY") { |day| date = day }
+  o.on("--name NAME") { |value| name = value }
   o.on("--fast") { fast = true }
 end
 arguments = parser.parse(ARGV)
@@ -240,22 +247,35 @@ when "backup", "restore"
     warn "#{env}: Error: #{e.message}"
     exit 1
   end
-when "release"
+when "stage", "release"
   config = Infra::Config.load
   target = arguments[1]
   unless target && config.apps.key?(target)
-    warn "bin/infra release #{config.app_names.select { |name| config.apps[name]['dev_branch'] }.join('|')}"
+    warn "bin/infra #{command} #{config.app_names.select { |name| config.apps[name]['dev_branch'] }.join('|')}"
     exit 2
   end
   release = Infra::Release.new(config, Infra::Runner.new, steps: Infra::Steps.new)
   begin
-    url = release.run(target)
+    url = command == "stage" ? release.stage(target) : release.run(target)
     $stderr.print "\n"
-    puts url
+    puts url if url
   rescue Infra::Release::Error => e
     abort "\n#{e.message}"
   rescue Interrupt
-    abort "\nstopped by you; run release again to go on where things stand"
+    abort "\nstopped by you; run #{command} again to go on where things stand"
+  end
+when "local"
+  local = Infra::Local.new(Infra::Config.load, root, name || ENV.fetch("USER"), github: Infra::GitHub.new(Infra::Runner.new))
+  begin
+    local.set_up
+  rescue Infra::Local::Error, Infra::GitHub::Error => e
+    abort e.message
+  end
+  unless arguments[1] == "setup"
+    servers = Infra::LocalServers.new(root, local.site_env)
+    abort "running already, stop them first: #{servers.taken.map { |server, _, _, port| "#{server} (#{port})" }.join(', ')}" if servers.taken.any?
+    Infra::Local::SERVERS.each { |server, _, _, port| puts "#{server.ljust(8)} http://localhost:#{port}" }
+    servers.run
   end
 when "deploy-app"
   config = Infra::Config.load

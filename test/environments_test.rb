@@ -80,13 +80,15 @@ class EnvironmentsTest < Minitest::Test
     refute @config.ephemeral?("pr-12; rm")
     refute @config.ephemeral?("local-")
     assert @config.valid_env?("pr-7")
-    refute @config.valid_env?("staging")
+    assert @config.valid_env?("staging")
+    refute @config.ephemeral?("staging")
+    refute @config.valid_env?("elsewhere")
   end
 
   def test_names_follow_the_environment
     assert_equal "schnackenburg-editor-worker-pr-12", @config.name("editor", :worker, "pr-12")
     assert_equal "hallo-schnackenburg-dev/database-pr-12", @config.data_repo_slug("pr-12")
-    assert_equal "hallo-schnackenburg-dev/database-local-sven", @config.data_repo_slug("local-sven")
+    assert_equal "hallo-schnackenburg/database-local-sven", @config.data_repo_slug("local-sven")
     assert_equal "#{@config.org}/database-dev", @config.data_repo_source
     assert_equal @config.bucket("dev"), @config.bucket("pr-12")
     assert_nil @config.host("editor", "pr-12")
