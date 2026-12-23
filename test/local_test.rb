@@ -137,6 +137,30 @@ class LocalTest < Minitest::Test
     end
   end
 
+  def test_the_data_are_pulled_for_all_and_a_failure_is_said_once
+    with_data do |_, save, remote, git, runner, _|
+      save.call("one")
+      git.call("branch", "--set-upstream-to=origin/main")
+      save.call("two")
+      git.call("reset", "--quiet", "--hard", "HEAD~1")
+      out = StringIO.new
+      data = git.call("rev-parse", "--show-toplevel")
+      pull = Infra::LocalPull.new(data, steps: Infra::Steps.new(out), runner: runner)
+      pull.pull
+      assert_equal [remote.call("rev-parse", "main"), ""], [git.call("rev-parse", "HEAD"), out.string]
+      git.call("remote", "set-url", "origin", "/nowhere")
+      2.times { pull.pull }
+      assert_equal 1, out.string.scan("not up to date").size
+      git.call("remote", "set-url", "origin", remote.call("rev-parse", "--absolute-git-dir"))
+      2.times { pull.pull }
+      assert_equal 1, out.string.scan("up to date again").size
+    end
+  end
+
+  def test_the_sites_do_not_pull_by_themselves
+    assert_equal "0", Infra::Local.new(Infra::Config.load, "/", "sven", github: nil).site_env["PULL_INTERVAL"]
+  end
+
   def test_a_port_in_use_is_named
     server = TCPServer.new("127.0.0.1", 0)
     busy = ["busy", ".", ["true"], server.addr[1]]

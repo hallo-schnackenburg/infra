@@ -38,9 +38,9 @@ module Infra
 
     def slug = @config.data_repo_slug(@env)
 
-    # What the sites need to know: where the data and the pictures are, and the local sign-in.
+    # What the sites need to know: where the data and the pictures are, and the local sign-in. They do not pull the data: LocalPull does it for all.
     def site_env
-      { "CONTENTS_DIR" => data_dir, "FILES_BASE_URL" => "https://#{@config.bucket(@env)}.#{@config.bucket_endpoint.delete_prefix('https://')}", "ID_BASE_URL" => @config.local_url("id"), "LANG" => ENV["LANG"] || "en_US.UTF-8" }
+      { "CONTENTS_DIR" => data_dir, "PULL_INTERVAL" => "0", "FILES_BASE_URL" => "https://#{@config.bucket(@env)}.#{@config.bucket_endpoint.delete_prefix('https://')}", "ID_BASE_URL" => @config.local_url("id"), "LANG" => ENV["LANG"] || "en_US.UTF-8" }
     end
 
     # The names of the apps: server => address; those that are not opened by anybody (server, api) have none.

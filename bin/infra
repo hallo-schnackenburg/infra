@@ -264,12 +264,16 @@ when "local"
       proxy = Infra::LocalProxy.new(local.hosts).start
     end
     local.set_up
-    servers.run unless only_setup
+    unless only_setup
+      pull = Infra::LocalPull.new(local.data_dir, steps: steps).start
+      servers.run
+    end
   rescue Infra::Local::Error, Infra::LocalProxy::Error, Infra::GitHub::Error => e
     abort e.message
   rescue Interrupt
     abort "\nstopped"
   ensure
+    pull&.stop
     proxy&.stop
   end
 when "deploy-app"
