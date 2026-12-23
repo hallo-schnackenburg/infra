@@ -71,32 +71,31 @@ class GitHubCloneTest < Minitest::Test
 
     def run(*command, chdir: nil, stdin: nil, env: nil)
       @calls << [command, env]
-      Result.new(out: "", err: "", ok: true)
+      Result.new(out: command == %w[gh auth token] ? "main-token" : "", err: "", ok: true)
     end
   end
 
-  def test_a_clone_makes_an_empty_repository_and_copies_the_main_branch_with_the_token_of_each_organization
+  def test_a_clone_makes_an_empty_repository_and_copies_the_main_branch_without_the_token_on_a_command_line
     runner = Recorder.new
-    github = Infra::GitHub.new(runner, tokens: { "dev-org" => "sandbox-token", "main-org" => "main-token" })
-    github.clone("main-org/data", "dev-org", "data-pr-1")
-    create, clone, push = runner.calls
-    assert_equal %w[gh api -X POST orgs/dev-org/repos], create[0].first(5)
-    assert_equal({ "GH_TOKEN" => "sandbox-token" }, create[1])
+    github = Infra::GitHub.new(runner)
+    github.clone("main-org/data", "main-org", "data-copy")
+    create, _token, clone, _again, push = runner.calls
+    assert_equal %w[gh api -X POST orgs/main-org/repos], create[0].first(5)
     assert_equal %w[git clone --bare --single-branch --branch main https://github.com/main-org/data.git], clone[0].first(7)
-    assert_includes push[0], "https://github.com/dev-org/data-pr-1.git"
+    assert_includes push[0], "https://github.com/main-org/data-copy.git"
     assert_includes push[0], "refs/heads/main:refs/heads/main"
     assert_equal Base64.strict_encode64("x-access-token:main-token"), clone[1]["GIT_CONFIG_VALUE_0"].split.last
-    assert_equal Base64.strict_encode64("x-access-token:sandbox-token"), push[1]["GIT_CONFIG_VALUE_0"].split.last
-    refute(runner.calls.any? { |command, _| command.join(" ").include?("token") })
+    assert_equal clone[1], push[1]
+    refute(runner.calls.any? { |command, _| command.join(" ").include?("main-token") })
   end
 
   def test_a_failed_copy_does_not_print_the_token
     runner = Recorder.new
     def runner.run(*command, **)
       @calls << [command]
-      Result.new(out: "", err: "fatal: bad credentials secret-token", ok: !command.include?("clone"))
+      Result.new(out: command.include?("token") ? "secret-token" : "", err: "fatal: bad credentials secret-token", ok: !command.include?("clone"))
     end
-    error = assert_raises(Infra::GitHub::Error) { Infra::GitHub.new(runner, tokens: { "a" => "secret-token" }).clone("a/x", "a", "y") }
+    error = assert_raises(Infra::GitHub::Error) { Infra::GitHub.new(runner).clone("a/x", "a", "y") }
     refute_includes error.message, "secret-token"
   end
 end

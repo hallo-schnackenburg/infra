@@ -37,8 +37,6 @@ module Infra
     LABELS = { pages: "Pages", d1: "D1", rulesets: "Rulesets", repo_secrets: "Actions secrets", dns: "DNS", bucket: "Bucket", github_app: "GitHub App",
                github_apps: "Other GitHub Apps", secrets: "Worker secrets", mail: "Mail", data_repo: "Data repository", backup: "Backup", e2e: "End-to-end tests",
                analytics: "Web Analytics" }.freeze
-    # What a short-lived environment (pr-<n>, local-<name>) has of its own; the rest of the list belongs to dev and production.
-    EPHEMERAL_GROUPS = %i[d1 secrets data_repo].freeze
     # What belongs to no app: left out when only some apps are asked for.
     GLOBAL_GROUPS = %i[bucket github_app github_apps mail backup data_repo].freeze
     UUID = /\h{8}-\h{4}-\h{4}-\h{4}-\h{12}/
@@ -69,7 +67,6 @@ module Infra
       @only = only
       @credentials = credentials
       @github_app = github_app
-      @ephemeral = config.ephemeral?(env)
       @jobs = jobs
       @items = []
       @failures = []
@@ -96,9 +93,7 @@ module Infra
     # Looks at everything, the groups at the same time (at most `jobs`); the items come out in the fixed order of GROUPS.
     def build
       @items = []
-      groups = GROUPS.select { |name, _, _| !@ephemeral || EPHEMERAL_GROUPS.include?(name) }
-      groups = groups.reject { |name, _, _| @only && GLOBAL_GROUPS.include?(name) && !(@ephemeral && name == :data_repo) }
-      groups = groups.reject { |name, _, _| name == :data_repo && @only && !@only.include?(@config.data_repo_app) }
+      groups = GROUPS.reject { |name, _, _| @only && GLOBAL_GROUPS.include?(name) }
       found = {}
       errors = {}
       queue = Queue.new
@@ -219,7 +214,7 @@ module Infra
       return line.discard if items.empty?
 
       count = ->(*statuses) { items.count { |item| statuses.include?(item.status) } }
-      parts = { "ok" => count.(:ok), "for apply" => count.(:create, :sync, :wait), "by hand" => count.(:manual), "after the deploy" => count.(:later) }
+      parts = { "ok" => count.(:ok), "for apply" => count.(:create, :sync, :wait), "by hand" => count.(:manual) }
       line.done(line.text.ljust(LABELS.values.map(&:size).max), detail: parts.filter_map { |name, n| "#{n} #{name}" if n.positive? }.join(", "),
                                                                mark: parts["ok"] == items.size ? :ok : :todo)
     end
@@ -334,18 +329,16 @@ module Infra
           next
         end
         id = found && (found["uuid"] || found["database_id"])
-        if id && @ephemeral
-          add("d1", :ok, name)
-        elsif id
+        if id
           sync_database_id(app, name, id, dir)
         else
-          add("d1", :create, name, @ephemeral ? "D1 database (a short-lived one: its id is read when it is deployed)" : "D1 database, its database_id is written into #{app}/wrangler.toml",
+          add("d1", :create, name, "D1 database, its database_id is written into #{app}/wrangler.toml",
               commands: ["npx wrangler d1 create #{name}"], dir: "#{@config.apps.fetch(app).fetch('repo')}/") do
             created = @runner.run("npx", "wrangler", "d1", "create", name, chdir: dir)
             raise "wrangler d1 create #{name} failed: #{created.err.strip}" unless created.ok
 
             new_id = created.out[UUID] or raise "no database_id in the answer of wrangler d1 create #{name}"
-            write_database_id(app, name, new_id) unless @ephemeral
+            write_database_id(app, name, new_id)
           end
         end
       end
@@ -535,16 +528,12 @@ module Infra
         next unless dir && worker
 
         say "wrangler: secrets of #{worker}"
-        target = @ephemeral ? ["--name", worker] : ["--env", @env]
+        target = ["--env", @env]
         listed = @runner.run("npx", "wrangler", "secret", "list", "--format", "json", *target, chdir: dir)
         names = secret_names(listed)
         relative = "#{File.basename(@config.repo_dir(app, @root))}/#{dir.delete_prefix(@config.repo_dir(app, @root)).delete_prefix("/")}".delete_suffix("/")
-        source = ".secrets/#{@config.base_env(@env)}"
+        source = ".secrets/#{@env}"
         unless names
-          if @ephemeral && listed.err.include?("not found")
-            add("secret", :later, worker, "the Worker is made by the deploy of the pull request; apply runs again after it")
-            next
-          end
           if listed.err.include?("not found")
             # Secrets need a Worker to be put on: it is deployed once from here (the pushes to main do it from then on), then the secrets go in.
             add("worker", :create, worker, "deploys #{worker} once (npm install, then npm run deploy:#{@env} in #{relative}), so that it has a place for its secrets") do
@@ -570,22 +559,16 @@ module Infra
         next add("secret", :ok, worker, "#{needed.size} secrets") if missing.empty?
 
         values = secret_values(File.join(dir, source))
-        if ENV["INFRA_SECRETS_FROM_ENV"] # in a workflow the values are secrets of the repository, passed as variables
-          missing.each { |key| values[key] ||= ENV[key] unless ENV[key].to_s.empty? }
-        end
-        # Plain random values are made fresh for a short-lived environment (it must not share the sessions of dev), and only when missing elsewhere.
-        made = missing & @config.generated_secrets(app)
-        made = made.reject { |key| values[key] } unless @ephemeral
+        # Plain random values are made only when they are missing.
+        made = (missing & @config.generated_secrets(app)).reject { |key| values[key] }
         rest = missing - made
         have = rest.select { |key| values[key] }
         lack = rest - have
         unless made.empty?
-          detail = @ephemeral ? "generates #{made.join(", ")} (random) and uploads them" : "generates #{made.join(", ")} (random), keeps them in #{relative}/#{source} and uploads them"
+          detail = "generates #{made.join(", ")} (random), keeps them in #{relative}/#{source} and uploads them"
           add("secret", :create, worker, detail) do
             fresh = made.to_h { |key| [key, generated_value(key)] }
-            unless @ephemeral
-              File.open(File.join(dir, source), "a", 0o600) { |file| fresh.each { |key, value| file.puts("#{key}=#{value}") } }
-            end
+            File.open(File.join(dir, source), "a", 0o600) { |file| fresh.each { |key, value| file.puts("#{key}=#{value}") } }
             put_secrets(dir, fresh, target)
           end
         end
@@ -632,11 +615,11 @@ module Infra
 
     # One call for all: the values go in through stdin (never on the command line, never into a message).
     # The value of a secret that infra makes: one per key and run, so that apps which share it (the two Workers of the editor have the same
-    # SESSION_SECRET and UPLOAD_LINK_SECRET) get the same one; a value that another app has in its file already is taken (not for a short-lived environment).
+    # SESSION_SECRET and UPLOAD_LINK_SECRET) get the same one; a value that another app has in its file already is taken.
     def generated_value(key)
       @lock.synchronize do
         @generated[key] ||= begin
-          kept = @ephemeral ? nil : @config.app_names.filter_map do |other|
+          kept = @config.app_names.filter_map do |other|
             next unless @config.generated_secrets(other).include?(key) && (dir = @config.worker_dir(other, @root))
 
             secret_values(File.join(dir, ".secrets", @env))[key]
@@ -665,10 +648,9 @@ module Infra
       raise "wrangler secret bulk failed: #{message}"
     end
 
-    # The data repository: of a short-lived environment a clone of the one of dev, else a repository of its own, which the secrets of the organization
+    # The data repository of the environment, which the secrets of the organization
     # must reach (its workflow is written by sync-templates of the editor, data-repos.yaml).
     def data_repo
-      return data_repo_clone if @ephemeral
       return add("data", :manual, @config.data_repo_slug(@env), "gh is not usable") unless @github
 
       slug = @config.data_repo_slug(@env)
@@ -685,22 +667,6 @@ module Infra
         next add("data", :ok, title) if repos.nil? || repos.include?(@config.data_repo(@env))
 
         add("data", :create, title, "may use the secret of the organization") { @github.allow_org_secret(@config.org, name, @github.repo_id(slug)) }
-      end
-    rescue GitHub::Error => e
-      add("data", :manual, @config.data_repo_slug(@env), e.message.lines.first.to_s.strip)
-    end
-
-    # The data repository of a short-lived environment: a clone of the one of dev, in the sandbox organization (GitHub makes it in the background).
-    def data_repo_clone
-      return add("data", :manual, @config.data_repo_slug(@env), "gh is not usable") unless @github
-
-      slug = @config.data_repo_slug(@env)
-      source = @config.data_repo_source
-      say "GitHub: repository #{slug}"
-      return add("data", :ok, slug) if @github.repo_exists?(slug)
-
-      add("data", :create, slug, "a copy of the main branch of #{source}", ready: -> { @github.repo_exists?(slug) ? nil : "GitHub has not finished the clone #{slug}" }) do
-        @github.clone(source, *slug.split("/"))
       end
     rescue GitHub::Error => e
       add("data", :manual, @config.data_repo_slug(@env), e.message.lines.first.to_s.strip)
@@ -911,7 +877,7 @@ module Infra
     E2E_CREDENTIALS = %w[DEPLOY_APP_ID DEPLOY_APP_PRIVATE_KEY].freeze
 
     def e2e_secrets
-      return unless !@ephemeral && @config.secrets("id", @env).include?(E2E_SECRET)
+      return unless @config.secrets("id", @env).include?(E2E_SECRET)
       return add("e2e", :manual, "GitHub Actions secrets of the end-to-end tests", "gh is not usable") unless @github
 
       repo = @config.infra_repo

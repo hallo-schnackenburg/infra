@@ -94,11 +94,6 @@ end
     # The rows of a read-only SQL statement on a D1 database.
     def d1_query(id, sql) = request("POST", "/d1/database/#{id}/query", { sql: sql }).dig(0, "results") || []
 
-    # The names of the Workers of the account, and taking one down (also when other Workers are bound to it).
-    def worker_scripts = request("GET", "/workers/scripts").map { |script| script["id"] }
-
-    def delete_worker(name) = request("DELETE", "/workers/scripts/#{name}?force=true")
-
     # The id of a D1 database, or nil.
     def d1_id(name) = request("GET", "/d1/database?name=#{URI.encode_www_form_component(name)}").find { |db| db["name"] == name }&.fetch("uuid")
 

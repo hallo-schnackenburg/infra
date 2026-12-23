@@ -1,12 +1,9 @@
 # The one place where the names of the infrastructure are decided: the environments, the apps and what they are called there.
 # `bin/infra check` compares every file that carries one of these names with this file; nothing else in the repositories is the truth about a name.
-# `%{env}` is the name of the environment: dev, staging, test, production, and the short-lived ones pr-<number> (a pull request) and local-<name> (a developer); those
-# get their own Worker, D1 database and data repository where a pull request changes them, and are taken down again with `bin/infra destroy`. A host is `<host>.<domain of the environment>`.
+# `%{env}` is the name of the environment: dev, staging, test, production. A host is `<host>.<domain of the environment>`.
 
 org: hallo-schnackenburg
 zone: schnackenburg.de   # the DNS zone (at DNSimple): the names of the CNAME records are the hosts without it
-sandbox_org: hallo-schnackenburg-dev   # where the clones of the data repository for pull requests and for developers live (database-pr-<n>, database-local-<name>)
-data_repo_app: editor   # the app whose pull requests get a clone of the data repository (and take it down again)
 data_repo: database-%{env}
 bucket: schnackenburg-database-%{env}
 bucket_endpoint: https://nbg1.your-objectstorage.com   # where the buckets are (Hetzner Object Storage, Nuremberg); S3_ENDPOINT of the editor's Workers

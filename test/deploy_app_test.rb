@@ -12,7 +12,7 @@ class DeployAppTest < Minitest::Test
   def test_the_manifest_asks_for_what_the_deploys_need_and_no_events
     manifest = Infra::DeployApp.manifest("hallo-schnackenburg", "http://localhost:1/callback")
     assert_equal "schnackenburg-deploy", manifest[:name]
-    assert_equal({ administration: "write", contents: "write", pull_requests: "write", metadata: "read" }, manifest[:default_permissions])
+    assert_equal({ contents: "write", pull_requests: "write", metadata: "read" }, manifest[:default_permissions])
     assert_equal [], manifest[:default_events]
     assert_equal true, manifest[:public] # an app of one organization can only be installed in another when it is public
   end

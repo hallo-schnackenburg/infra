@@ -64,8 +64,7 @@ the parts and how they hang together (from `infra.yaml`, a part framed red when 
 the newest run of every workflow on `main` and `dev` (and the newest scheduled one), how far `dev` is ahead of `main` for `editor` and `id`,
 the age of `entries.sqlite`, the buckets and the backup, the usage of the last 30 days (requests and errors of the Workers against the 100,000
 a day of the Free plan, D1 queries, accounts and sign-ins counted in D1, changes and open suggestions of the data, uploaded photos, sign-in mails at
-Brevo; only counts leave the services), the D1 databases, what `apply --dry-run` would do, and the Workers of short-lived
-environments. It changes nothing; a probe that fails shows as failed and the rest of the page stays.
+Brevo; only counts leave the services), the D1 databases and what `apply --dry-run` would do. It changes nothing; a probe that fails shows as failed and the rest of the page stays.
 
 ## Backup
 
@@ -122,13 +121,3 @@ checked out in `database/local`. Nothing done there reaches dev. It writes `DATA
 bucket of dev, where a local Worker puts new ones but deletes none (what no entry of dev refers to is swept there after a week). The workflow of the repository is off: it would check
 the data with the code of dev. One thing is by hand: the new repository has to be added to the GitHub App schnackenburg-editor-dev (the command says where).
 
-## Short-lived environments
-
-Besides the lasting ones there is `pr-<number>` (a pull request). They have no domains, DNS, rulesets or
-global items: `apply --env pr-12 [--only id]` makes only what belongs to them, a D1 database (`schnackenburg-id-pr-12`), the secrets of their Workers
-(copied from the files of `dev`, random ones fresh) and a clone of the data repository of dev in `sandbox_org` (`database-pr-12`). The Workers
-themselves are made by the deploy of the pull request.
-
-`destroy --env pr-12 [--dry-run] [--only APP]` deletes Workers, D1 databases and the clone of that environment; it refuses `dev` and `production`,
-and deletes only names that end in `-pr-12`. Deleting the clone needs the scope `delete_repo` for `gh` (`gh auth refresh -s delete_repo`).
-`prune [--dry-run]` finds the `pr-<number>` environments whose pull request is no longer open and takes them down.

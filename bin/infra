@@ -6,23 +6,14 @@ require_relative "../lib/infra"
 
 Infra::EnvFile.load(File.join(Infra::ROOT, ".env"))
 
-# The token for the organization of the short-lived environments (the data repository clones), where the sign-in of `gh` does not reach it.
-def sandbox_tokens(config)
-  token = ENV["SANDBOX_GITHUB_TOKEN"].to_s
-  token.empty? ? {} : { config.sandbox_org => token }
-end
-
 USAGE = <<~TEXT
   Usage: bin/infra check|generate [--root DIR]
-         bin/infra apply --env dev|staging|test|production|pr-<number> [--root DIR] [--dry-run] [--only APP,APP]
-         bin/infra destroy --env pr-<number>|local-<name> [--root DIR] [--dry-run] [--only APP,APP]
-         bin/infra prune [--root DIR] [--dry-run]
+         bin/infra apply --env dev|staging|test|production [--root DIR] [--dry-run] [--only APP,APP]
          bin/infra stage editor|id
          bin/infra release editor|id
          bin/infra local [setup] [--name NAME]
          bin/infra deploy-app
          bin/infra editor-app --env dev|staging|test|production
-         bin/infra wrangler --app APP --env pr-<number>|local-<name> [--root DIR]
          bin/infra backup --env dev|staging|production [--dry-run] [--allow-removals]
          bin/infra restore photos|accounts|data --env dev|staging|production [--dry-run] [--date YYYY-MM-DD]
          bin/infra dashboard [--fast]
@@ -36,9 +27,6 @@ USAGE = <<~TEXT
               for what has to become true outside (`wait`; Ctrl-C stops). Everything it does is safe to repeat: it only adds what is missing and
               deletes or replaces nothing, so run it as often as you like. Needs the variables of .env.example (read from the environment or
               from the file .env next to this one) and a signed-in `gh`.
-    destroy   takes a short-lived environment down: its Workers, D1 databases and the clone of the data repository. Refuses dev and production;
-              only names ending in the environment's name are deleted. Needs a signed-in `gh` with the scope delete_repo.
-    prune     takes down every pr-<number> whose pull request is no longer open (local-<name> is never touched).
     stage     brings what is on dev to staging: merges the branch `dev` of an app into `staging` and waits for the deploy.
     release   puts the branch `staging` of an app live (production): opens the pull request from `staging` into `main` (or takes the open one), waits for
               its required checks, merges it and waits for the deploy of production. Stops at a failed check or a failed deploy and names the address.
@@ -47,11 +35,9 @@ USAGE = <<~TEXT
               database-dev, checked out in database/local. The first run makes it; `local setup` only does that. NAME is your user name if not given.
     deploy-app  makes the GitHub App the workflows deploy with (schnackenburg-deploy) through GitHub's manifest flow: opens a page, you press
               "Create GitHub App" once at GitHub; id and private key go to .secrets/ and `apply` sets them as Actions secrets of the repositories.
-              Then install the app in both organizations (the links are shown).
+              Then install the app in the organization (the link is shown).
     editor-app  makes the GitHub App of the editor of an environment the same way (one click); the client id goes into the wrangler files of the two
               Workers of the editor, the secrets into their .secrets/<env>. Then install the app on the data repository (the link is shown).
-    wrangler  writes the wrangler file of a short-lived environment for an app (wrangler.<env>.toml next to its wrangler.toml, made of [env.dev])
-              and prints its path; deploy with `wrangler deploy -c <path>`. Apps with a D1 database need `apply --env <env>` first.
     backup    copies an environment to its bucket at Scaleway (infra.yaml `backup`): the files of the photo bucket that are not there yet
               (storage class GLACIER), today's dump of the D1 database of `id` and a bundle of the data repository; removes what is no longer
               kept. Run every night by .github/workflows/backup.yml. Fails, and removes nothing, when many files are missing from the photo
@@ -61,7 +47,7 @@ USAGE = <<~TEXT
               hours until nothing is on its way), accounts (only into an empty D1 database), data (only into a missing or empty repository).
               --date picks the copy of that day (default: the newest).
     dashboard writes a page with the state of dev and production (map of the parts, addresses, workflows, releases, data, buckets and backup,
-              usage of the last 30 days, D1, what apply would do, short-lived environments) to .tmp/dashboard.html and opens it. --fast leaves out what apply would do.
+              usage of the last 30 days, D1, what apply would do) to .tmp/dashboard.html and opens it. --fast leaves out what apply would do.
     --dry-run changes nothing and only prints the list.
     --only    looks at and makes only what belongs to these apps (names of infra.yaml); what belongs to no app is left out
     --root    the folder that holds the repositories (default: the folder above this one)
@@ -75,11 +61,9 @@ allow_removals = false
 fast = false
 date = nil
 name = nil
-app = nil
 parser = OptionParser.new do |o|
   o.on("--root DIR") { |dir| root = File.expand_path(dir) }
   o.on("--env ENV") { |name| env = name }
-  o.on("--app APP") { |name| app = name }
   o.on("--dry-run") { dry_run = true }
   o.on("--only LIST") { |list| only = list.split(",").map(&:strip) }
   o.on("--allow-removals") { allow_removals = true }
@@ -116,7 +100,7 @@ when "generate"
 when "apply"
   config = Infra::Config.load
   unless env && config.valid_env?(env)
-    warn "--env #{config.env_names.join('|')}|pr-<number>|local-<name> is needed"
+    warn "--env #{config.env_names.join('|')} is needed"
     exit 2
   end
   unknown = Array(only) - config.app_names
@@ -126,7 +110,7 @@ when "apply"
   end
   runner = Infra::Runner.new
   steps = Infra::Steps.new
-  plan = Infra::Plan.new(config, root, env, cloudflare: Infra::Cloudflare.from_env, github: Infra::GitHub.new(runner, tokens: sandbox_tokens(config)),
+  plan = Infra::Plan.new(config, root, env, cloudflare: Infra::Cloudflare.from_env, github: Infra::GitHub.new(runner),
                          dnsimple: Infra::DNSimple.from_env(config.zone), brevo: Infra::Brevo.from_env, runner: runner,
                          steps: steps, only: only)
   steps.title(env)
@@ -141,14 +125,13 @@ when "apply"
     exit 130
   end
   warn ""
-  mark = { ok: "ok    ", create: "CREATE", sync: "WRITE ", wait: "WAIT  ", later: "LATER ", manual: "MANUAL" }
+  mark = { ok: "ok    ", create: "CREATE", sync: "WRITE ", wait: "WAIT  ", manual: "MANUAL" }
   # In a terminal the lines of the groups have said how much is there: only what is not is listed.
   shown = steps.tty? && $stdout.tty? ? plan.items.reject { |item| item.status == :ok } : plan.items
   shown.each { |item| puts "#{mark.fetch(item.status)} #{item.kind.ljust(7)} #{item.title}" }
   todo = plan.items.select { |item| item.status == :manual }
-  later = plan.items.count { |item| item.status == :later }
   puts unless shown.empty?
-  puts "#{plan.items.count { |item| item.status == :ok }} ok, #{plan.pending.size} for apply, #{todo.size} by hand#{", #{later} after the deploy" if later.positive?}."
+  puts "#{plan.items.count { |item| item.status == :ok }} ok, #{plan.pending.size} for apply, #{todo.size} by hand."
   if dry_run
     if !plan.pending.empty?
       puts "Run without --dry-run to do the CREATE and WRITE lines and wait for the WAIT lines: bin/infra apply --env #{env}"
@@ -199,7 +182,7 @@ when "dashboard"
     exit 2
   end
   plan = lambda do |name|
-    Infra::Plan.new(config, root, name, cloudflare: cloudflare, github: Infra::GitHub.new(runner, tokens: sandbox_tokens(config)),
+    Infra::Plan.new(config, root, name, cloudflare: cloudflare, github: Infra::GitHub.new(runner),
                                         dnsimple: Infra::DNSimple.from_env(config.zone), brevo: Infra::Brevo.from_env, runner: runner).build.items
   end
   usage = Infra::Usage.new(config, runner: runner, cloudflare: cloudflare, brevo: Infra::Brevo.from_env, stores: ->(name) { Infra::Backup.stores(config, root, name) })
@@ -290,7 +273,7 @@ when "deploy-app"
   rescue Infra::DeployApp::Error => e
     abort e.message
   end
-  puts "Made #{made['slug']} (id and private key are in #{secrets}). Install it on both organizations (hallo-schnackenburg, hallo-schnackenburg-dev), on all repositories:"
+  puts "Made #{made['slug']} (id and private key are in #{secrets}). Install it on #{config.org}, on all repositories:"
   app.send(:install_links, made).each { |link| puts "  #{link}" }
   puts "Then run bin/infra apply --env dev: it sets the secrets of the repositories."
 when "editor-app"
@@ -312,76 +295,6 @@ when "editor-app"
   puts "Made #{made['slug']}. Install it on #{config.data_repo_slug(env)} (Only select repositories):"
   puts "  https://github.com/apps/#{made['slug']}/installations/new"
   puts "Then run bin/infra apply --env #{env}."
-when "wrangler"
-  config = Infra::Config.load
-  unless app && env && config.apps.key?(app) && config.ephemeral?(env)
-    warn "bin/infra wrangler --app APP --env pr-<number>|local-<name>"
-    exit 2
-  end
-  derive = Infra::Derive.new(config, root)
-  database_id = nil
-  if config.name(app, :d1, env)
-    listed = Infra::Runner.new.run("npx", "wrangler", "d1", "list", "--json", chdir: config.worker_dir(app, root))
-    abort "wrangler d1 list: #{listed.err.strip}" unless listed.ok
-    database_id = JSON.parse(listed.out).find { |db| db["name"] == config.name(app, :d1, env) }&.fetch("uuid", nil)
-  end
-  begin
-    puts derive.write(app, env, database_id: database_id)
-  rescue Infra::Derive::Error => e
-    abort e.message
-  end
-when "destroy", "prune"
-  config = Infra::Config.load
-  runner = Infra::Runner.new
-  cloudflare = Infra::Cloudflare.from_env
-  github = Infra::GitHub.new(runner, tokens: sandbox_tokens(config))
-  unless cloudflare
-    warn "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN are needed (see .env.example)"
-    exit 2
-  end
-  progress = ->(message) { warn "  … #{message}" }
-  targets =
-    if command == "destroy"
-      unless env && config.ephemeral?(env)
-        warn "--env pr-<number>|local-<name> is needed (dev and production are never taken down)"
-        exit 2
-      end
-      unknown = Array(only) - config.app_names
-      unless unknown.empty?
-        warn "unknown app: #{unknown.join(', ')} (known: #{config.app_names.join(', ')})"
-        exit 2
-      end
-      [[env, only]]
-    else
-      begin
-        stale = Infra::Prune.new(config, root, cloudflare: cloudflare, github: github, runner: runner).stale
-      rescue Infra::Cloudflare::Error, Infra::GitHub::Error => e
-        warn "Error: #{e.message}"
-        exit 1
-      end
-      puts "No environment of a closed pull request is left." if stale.empty?
-      stale.group_by(&:first).map { |name, pairs| [name, pairs.map(&:last)] }
-    end
-  failed = false
-  targets.each do |name, apps|
-    begin
-      destroy = Infra::Destroy.new(config, root, name, cloudflare: cloudflare, github: github, runner: runner, only: apps, progress: progress).build
-    rescue Infra::Destroy::Refused, Infra::Cloudflare::Error, Infra::GitHub::Error, RuntimeError => e
-      warn "Error: #{e.message}"
-      exit 1
-    end
-    destroy.items.each { |item| puts "#{dry_run ? "DELETE (not done)" : "DELETE"} #{item.kind.ljust(7)} #{item.title}" }
-    puts "#{name}: nothing is left." if destroy.items.empty?
-    next if dry_run
-
-    begin
-      destroy.run(before: ->(item) { warn "  … deleting #{item.kind} #{item.title}" })
-    rescue Infra::Cloudflare::Error, Infra::GitHub::Error, RuntimeError => e
-      warn "failed: #{e.message}"
-      failed = true
-    end
-  end
-  exit(failed ? 1 : 0)
 else
   warn USAGE
   exit 2

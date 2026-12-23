@@ -39,7 +39,6 @@ class DashboardTest < Minitest::Test
 
     def d1_info(_id) = { "file_size" => 98_304, "num_tables" => 7 }
 
-    def worker_scripts = %w[schnackenburg-api-worker-dev schnackenburg-api-worker-pr-12 schnackenburg-id-worker-local-sven]
 
     # dev: last night, with its log line; production: a failed run two days ago, its log gone.
     def scheduled_runs(script, _since)
@@ -157,7 +156,7 @@ class DashboardTest < Minitest::Test
     assert(runs.any? { |r| r[:repo] == "hallo-schnackenburg/photos" })
   end
 
-  def test_storage_d1_releases_and_short_lived_environments
+  def test_storage_d1_and_releases
     data = dashboard.collect
     dev = data[:storage].find { |r| r[:env] == "dev" }
     assert_equal({ env: "dev", bucket: "schnackenburg-database-dev", files: 2, bytes: 8, backup: "schnackenburg-backup-dev", backup_files: 1, backup_bytes: 31,
@@ -166,7 +165,6 @@ class DashboardTest < Minitest::Test
     assert_equal [{ env: "dev", name: "schnackenburg-id-dev", bytes: 98_304, tables: 7 }, { env: "staging", name: "schnackenburg-id-staging", error: "missing" },
                   { env: "production", name: "schnackenburg-id-production", error: "missing" }], data[:d1]
     assert_equal [{ app: "id", repo: "hallo-schnackenburg/id", ahead: 3 }, { app: "editor", repo: "hallo-schnackenburg/editor", ahead: 3 }], data[:releases]
-    assert_equal %w[schnackenburg-api-worker-pr-12 schnackenburg-id-worker-local-sven], data[:ephemeral].map { |r| r[:name] }
     assert_equal Time.utc(2026, 12, 19, 10), data[:data].first[:built]
     assert_equal({ "id" => "schnackenburg-id-worker", "editor" => "schnackenburg-editor-worker", "api" => "schnackenburg-api-worker" }, data[:map_workers])
     assert_equal "fotos.schnackenburg.de", data[:map_pages]["photos"]
@@ -211,7 +209,6 @@ end
     assert_match %r{<span class="s warn">3 Commits</span>}, html
     assert_match %r{<span class="s bad">missing</span>}, html
     assert_includes html, "CNAME &lt;x&gt;"
-    assert_includes html, "schnackenburg-api-worker-pr-12"
     assert_includes html, "vor 35 h"
   end
 

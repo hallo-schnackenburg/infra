@@ -28,7 +28,7 @@ module Infra
       @config = config
       @root = root
       @env = "local-#{name}"
-      raise Error, "#{name} is no name for an environment (a-z, 0-9, -)" unless config.ephemeral?(@env)
+      raise Error, "#{name} is no name for an environment (a-z, 0-9, -)" unless config.local?(@env)
 
       @github = github
       @runner = runner

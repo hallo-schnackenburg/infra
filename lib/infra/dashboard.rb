@@ -38,7 +38,6 @@ module Infra
         storage: -> { each_env { |env| storage(env) } },
         sweep: -> { each_env { |env| sweep(env) } },
         d1: -> { each_env { |env| d1(env) } },
-        ephemeral: -> { ephemeral },
         open: -> { each_env { |env| open_items(env) } },
         usage: -> { @usage ? @usage.collect : { skipped: true } }
       }
@@ -162,11 +161,6 @@ end
       { env: env, name: name, error: e.message }
     end
 
-    # The Workers of the short-lived environments (pull requests, developers) that are still there.
-    def ephemeral
-      @cloudflare.worker_scripts.grep(/-(?:pr-\d+|local-[a-z0-9-]+)\z/).sort.map { |name| { name: name } }
-    end
-
     def open_items(env)
       return { env: env, skipped: true } unless @plan
 
@@ -237,7 +231,6 @@ end
           #{sweep}
           #{d1}
           #{open_items}
-          #{ephemeral}
           </body>
           </html>
         HTML
@@ -476,12 +469,6 @@ end
           %(<rect#{n.zero? ? ' class="zero"' : ''} x="#{i * 4}" y="#{24 - height}" width="3" height="#{height}" rx="1"><title>#{h(Date.parse(days[i]).strftime('%-d.%-m.'))}: #{h(bytes ? size(n) : number(n))}</title></rect>)
         end
         %(<svg class="spark" viewBox="0 0 120 24" role="img" aria-label="Verlauf 30 Tage">#{bars.join}</svg>)
-      end
-
-      def ephemeral
-        rows = Array(@d[:ephemeral])
-        body = rows.empty? ? %(<p class="muted">Keine</p>) : table(["Worker"], rows.map { |r| [r[:error] ? dot("bad", r[:error]) : h(r[:name])] })
-        section("Kurzlebige Umgebungen", body)
       end
 
       # The parts in columns, left to right in the direction the requests go; an edge is a request or a copy.

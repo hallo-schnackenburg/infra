@@ -8,7 +8,7 @@ require "socket"
 require "uri"
 
 module Infra
-  # Makes the GitHub App that the workflows deploy with (it makes and takes down the clones of the data repository, comments on pull requests), through
+  # Makes the GitHub App that the workflows deploy with (it opens the pull request of a release, starts the end-to-end tests and sets their data back), through
   # GitHub's manifest flow: this serves a page on localhost that sends the manifest to GitHub, GitHub asks a person to create the app (one click) and sends
   # the browser back here with a code, which is exchanged for the app's id and private key. Both are written to .secrets/ (never printed).
   class DeployApp
@@ -20,7 +20,7 @@ module Infra
     def self.manifest(org, redirect)
       {
         name: NAME, url: "https://github.com/#{org}/infra", redirect_url: redirect, public: true,
-        default_permissions: { administration: "write", contents: "write", pull_requests: "write", metadata: "read" }, default_events: []
+        default_permissions: { contents: "write", pull_requests: "write", metadata: "read" }, default_events: []
       }
     end
 

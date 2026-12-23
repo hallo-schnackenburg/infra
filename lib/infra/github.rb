@@ -9,10 +9,8 @@ module Infra
   class GitHub
     class Error < StandardError; end
 
-    # `tokens` maps an organization to the token to use there; the others use what `gh` has (GH_TOKEN or its sign-in).
-    def initialize(runner, tokens: {})
+    def initialize(runner)
       @runner = runner
-      @tokens = tokens
     end
 
     def ruleset_names(repo)
@@ -139,38 +137,17 @@ module Infra
       raise Error, "gh api -X PUT repos/#{repo}/contents/#{path}: #{(result.err + result.out).strip}" unless result.ok
     end
 
-    # A clone of the repository in another organization: an empty repository there, filled with the default branch of the source (a mirror, not a fork:
-    # a token reaches one organization only, so a fork would need one that reads the source and writes the target; the two tokens are used one at a time).
-    # The tokens go to git through its environment, never onto a command line.
+    # A copy of the repository: a new one in `org`, filled with the default branch of the source (not a fork, which would stay tied to it).
+    # The token goes to git through its environment, never onto a command line.
     def clone(source, org, name, branch: "main", public: false, before_push: nil)
-      result = @runner.run("gh", "api", "-X", "POST", "orgs/#{org}/repos", "-f", "name=#{name}", "-F", "private=#{!public}", env: env_for(org))
+      result = @runner.run("gh", "api", "-X", "POST", "orgs/#{org}/repos", "-f", "name=#{name}", "-F", "private=#{!public}")
       raise Error, "gh api -X POST orgs/#{org}/repos: #{(result.err + result.out).strip}" unless result.ok
 
       before_push&.call
       Dir.mktmpdir("infra-clone") do |dir|
-        git(%W[git clone --bare --single-branch --branch #{branch} https://github.com/#{source}.git #{dir}/repo.git], source.split("/").first)
-        git(%W[git -C #{dir}/repo.git push https://github.com/#{org}/#{name}.git refs/heads/#{branch}:refs/heads/#{branch}], org)
+        git(%W[git clone --bare --single-branch --branch #{branch} https://github.com/#{source}.git #{dir}/repo.git])
+        git(%W[git -C #{dir}/repo.git push https://github.com/#{org}/#{name}.git refs/heads/#{branch}:refs/heads/#{branch}])
       end
-    end
-
-    # Needs the scope delete_repo of the sign-in of `gh` (or a token that may administer the repository).
-    def delete_repo(slug)
-      result = @runner.run("gh", "api", "-X", "DELETE", "repos/#{slug}", env: env_for(slug.split("/").first))
-      raise Error, "gh api -X DELETE repos/#{slug}: #{(result.err + result.out).strip}" unless result.ok
-    end
-
-    def repos_of_org(org)
-      result = @runner.run("gh", "api", "orgs/#{org}/repos", "--paginate", "--jq", ".[].name")
-      raise Error, "gh api orgs/#{org}/repos: #{result.err.strip}" unless result.ok
-
-      result.out.split("\n").map(&:strip).reject(&:empty?)
-    end
-
-    def open_pull_requests(repo)
-      result = @runner.run("gh", "pr", "list", "-R", repo, "--state", "open", "--limit", "200", "--json", "number", "--jq", ".[].number")
-      raise Error, "gh pr list -R #{repo}: #{result.err.strip}" unless result.ok
-
-      result.out.split("\n").map { |line| Integer(line.strip) }
     end
 
     # `main` of the repository requires the check `check`; people with the admin role may push to it without (a direct push, as it is done now).
@@ -240,14 +217,9 @@ module Infra
 
     private
 
-    def env_for(org)
-      token = @tokens[org]
-      token && !token.empty? ? { "GH_TOKEN" => token } : nil
-    end
-
-    # git with the token of the organization as an HTTP header (GIT_CONFIG_* is read from the environment: nothing on the command line).
-    def git(command, org)
-      token = @tokens[org] || token_of_gh
+    # git with the token of `gh` as an HTTP header (GIT_CONFIG_* is read from the environment: nothing on the command line).
+    def git(command)
+      token = token_of_gh
       env = { "GIT_TERMINAL_PROMPT" => "0" }
       env.merge!("GIT_CONFIG_COUNT" => "1", "GIT_CONFIG_KEY_0" => "http.https://github.com/.extraheader",
                  "GIT_CONFIG_VALUE_0" => "AUTHORIZATION: basic #{Base64.strict_encode64("x-access-token:#{token}")}") if token

@@ -19,24 +19,17 @@ module Infra
       @apps = data.fetch("apps")
     end
 
-    # The short-lived environments: one per pull request (pr-12) and one per developer (local-sven).
-    EPHEMERAL = /\A(?:pr-\d+|local-[a-z0-9][a-z0-9-]*)\z/
+    # The environment of a developer on their own machine (local-sven): only the data repository belongs to it, the rest is that of dev.
+    LOCAL = /\Alocal-[a-z0-9][a-z0-9-]*\z/
 
     def env_names = environments.keys
 
     # The environments people use: in the dashboard and in the backup (not `test`, whose data are made up).
     def watched_env_names = environments.reject { |_, settings| settings["watched"] == false }.keys
 
-    def ephemeral?(env) = env.to_s.match?(EPHEMERAL)
+    def local?(env) = env.to_s.match?(LOCAL)
 
-    def valid_env?(env) = environments.key?(env) || ephemeral?(env)
-
-    # The environment whose settings a short-lived one takes (the test data and the dev login belong to dev).
-    def base_env(env) = ephemeral?(env) ? "dev" : env
-
-    def sandbox_org = @data.fetch("sandbox_org")
-
-    def data_repo_app = @data.fetch("data_repo_app")
+    def valid_env?(env) = environments.key?(env)
 
     def app_names = apps.keys
 
@@ -60,23 +53,21 @@ module Infra
     # The names of the secrets the Worker of an app needs in an environment.
     def secrets(app, env)
       limits = apps.fetch(app).fetch("secrets_in", {})
-      base = base_env(env)
-      apps.fetch(app).fetch("secrets", []).select { |key| limits.fetch(key, [base]).include?(base) }
+      apps.fetch(app).fetch("secrets", []).select { |key| limits.fetch(key, [env]).include?(env) }
     end
 
     # `database-dev`, `hallo-schnackenburg/database-dev`
-    def data_repo(env) = ephemeral?(env) ? "database-#{env}" : format(@data.fetch("data_repo"), env: env)
+    def data_repo(env) = local?(env) ? "database-#{env}" : format(@data.fetch("data_repo"), env: env)
 
-    # The one of a developer is in the organization itself: the GitHub App they sign in with is installed only there.
-    def data_repo_slug(env) = "#{env.to_s.start_with?("pr-") ? sandbox_org : org}/#{data_repo(env)}"
+    def data_repo_slug(env) = "#{org}/#{data_repo(env)}"
 
     # The secrets of the organization a data repository needs.
     def data_repo_secrets = @data.fetch("data_repo_secrets", [])
 
-    # What the clone of a short-lived environment is made from.
+    # What the data repository of a developer is a copy of.
     def data_repo_source = data_repo_slug("dev")
 
-    def bucket(env) = format(@data.fetch("bucket"), env: base_env(env))
+    def bucket(env) = format(@data.fetch("bucket"), env: local?(env) ? "dev" : env)
 
     def bucket_endpoint = @data.fetch("bucket_endpoint")
 
@@ -101,7 +92,6 @@ module Infra
     def host(app, env)
       config = apps.fetch(app)
       return nil unless config["host"]
-      return nil if ephemeral?(env) # no own address: the ones Cloudflare gives
       return nil if config["hosts_in"] && !config["hosts_in"].include?(env)
 
       "#{config['host']}.#{domain(env)}"
