@@ -39,8 +39,14 @@ module Infra
 
     # What the sites need to know: where the data and the pictures are, and the local sign-in.
     def site_env
-      { "CONTENTS_DIR" => data_dir, "FILES_BASE_URL" => "https://#{@config.bucket(@env)}.#{@config.bucket_endpoint.delete_prefix('https://')}", "ID_BASE_URL" => "http://localhost:8790", "LANG" => ENV["LANG"] || "en_US.UTF-8" }
+      { "CONTENTS_DIR" => data_dir, "FILES_BASE_URL" => "https://#{@config.bucket(@env)}.#{@config.bucket_endpoint.delete_prefix('https://')}", "ID_BASE_URL" => @config.local_url("id"), "LANG" => ENV["LANG"] || "en_US.UTF-8" }
     end
+
+    # The names of the apps: server => address; those that are not opened by anybody (server, api) have none.
+    def urls = SERVERS.to_h { |name, *| [name, @config.local_url(name)] }.compact
+
+    # The same for the proxy: host => port.
+    def hosts = SERVERS.to_h { |name, _, _, port| [@config.local_host(name), port] }.reject { |host, _| host.nil? }
 
     def data_dir = File.join(@root, "database", "local")
 
@@ -126,10 +132,11 @@ module Infra
     COLOR = /\e\[[\d;]*[A-Za-z]/
     LAST = 30 # lines of a server that ended before it was ready
 
-    def initialize(root, env, servers: Local::SERVERS, out: $stdout, steps: Steps.new(out), log: nil, verbose: false)
+    def initialize(root, env, servers: Local::SERVERS, urls: {}, out: $stdout, steps: Steps.new(out), log: nil, verbose: false)
       @root = root
       @env = env
       @servers = servers
+      @urls = urls
       @steps = steps
       @log = log
       @verbose = verbose
@@ -162,7 +169,8 @@ module Infra
 
     def start(name, folder, command, port, says = nil)
       read, write = IO.pipe
-      pid = Process.spawn(@env, *command, chdir: File.join(@root, folder), in: File::NULL, out: write, err: write, pgroup: true)
+      env = @urls[name] ? @env.merge("BASE_URL" => @urls[name]) : @env
+      pid = Process.spawn(env, *command, chdir: File.join(@root, folder), in: File::NULL, out: write, err: write, pgroup: true)
       write.close
       child = { name: name, pid: pid, said: [], announced: says.nil?, line: @steps.start(name.ljust(@width)) }
       child[:reader] = Thread.new { listen(child, read, says) }
@@ -198,7 +206,7 @@ module Infra
         child[:said].each { |text| show(child, text) } unless @verbose
       else
         child[:ready] = true
-        child[:line].done("#{child[:name].ljust(@width)}  http://localhost:#{port}")
+        child[:line].done("#{child[:name].ljust(@width)}  #{@urls[child[:name]] || "http://localhost:#{port}"}")
       end
     end
 

@@ -670,7 +670,7 @@ class PlanTest < Minitest::Test
     assert_equal :create, statuses(plan, "bucket")["schnackenburg-database-dev"]
     assert_equal({ endpoint: "https://nbg1.your-objectstorage.com", bucket: "schnackenburg-database-dev", access_key_id: "abc", secret_access_key: "def" }, made.settings)
     plan.items.find { |i| i.kind == "bucket" }.action.call
-    assert_equal [[:create_bucket], [:publish], [:put_cors, ["https://editor.dev.schnackenburg.de", "https://fotos.dev.schnackenburg.de"]]], made.calls.map { |c| c.first(2) }.map { |c| c.size == 1 ? c : [c[0], c[1]] }
+    assert_equal [[:create_bucket], [:publish], [:put_cors, ["https://editor.dev.schnackenburg.de", "https://fotos.dev.schnackenburg.de", "http://editor.schnackenburg.localhost", "http://fotos.schnackenburg.localhost", *Infra::Plan::LOCAL_PORTS]]], made.calls.map { |c| c.first(2) }.map { |c| c.size == 1 ? c : [c[0], c[1]] }
   end
 
   def test_an_existing_bucket_only_gets_its_cors_rules

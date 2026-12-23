@@ -35,6 +35,7 @@ module Infra
         editor_app(env)
         clients(env)
       end
+      local
       client_workflows
       schema_workflow
       @all.uniq
@@ -46,6 +47,16 @@ module Infra
       return if value.nil?
 
       @all << Requirement.new(file: file, table: table, key: key, value: value, list: list, where: where, optional: optional)
+    end
+
+    # The top level of the wrangler files is local development.
+    def local
+      editor, photos, id = %w[editor photos id].map { |app| @config.local_url(app) }
+      { "APP_URL" => editor, "ALLOWED_ORIGIN" => editor, "PHOTOS_ORIGINS" => photos }.each { |key, value| req("editor/server/wrangler.toml", "vars", key, value) }
+      { "ALLOWED_ORIGIN" => editor, "PHOTOS_ORIGINS" => photos, "ID_ISSUER" => id, "SUGGEST_ORIGINS" => %w[calendar news].map { |app| @config.local_url(app) }.join(",") }
+        .each { |key, value| req("editor/api/wrangler.toml", "vars", key, value) }
+      { "ISSUER" => id, "COOKIE_DOMAIN" => ".#{@config.local_domain}", "ALLOWED_ORIGINS" => "http://*.#{@config.local_domain}", "INVITE_RETURN" => "#{photos}/" }
+        .each { |key, value| req("id/wrangler.toml", "vars", key, value) }
     end
 
     # The `name` in a wrangler.toml is the name without the environment: wrangler appends -<env> to it.

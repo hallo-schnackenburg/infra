@@ -3,6 +3,7 @@
 # `%{env}` is the name of the environment: dev, staging, test, production. A host is `<host>.<domain of the environment>`.
 
 org: hallo-schnackenburg
+local_domain: schnackenburg.localhost   # the apps on a developer's own machine (bin/infra local): http://<host>.schnackenburg.localhost
 zone: schnackenburg.de   # the DNS zone (at DNSimple): the names of the CNAME records are the hosts without it
 data_repo: database-%{env}
 bucket: schnackenburg-database-%{env}

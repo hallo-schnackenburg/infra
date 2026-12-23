@@ -104,6 +104,16 @@ class LocalTest < Minitest::Test
     end
   end
 
+  def test_an_app_with_a_name_is_shown_by_it_and_knows_it
+    Dir.mktmpdir do |root|
+      out = StringIO.new
+      list = [["one", ".", ["ruby", "-e", "puts ENV['BASE_URL']; exit 3"], 1], ["two", ".", ["ruby", "-e", server("a", "b", port = free_port)], port]]
+      Infra::LocalServers.new(root, {}, servers: list, out: out, urls: { "one" => "http://one.x.localhost", "two" => "http://two.x.localhost" }).run
+      assert_includes out.string, "one  http://one.x.localhost\n"
+      assert_includes out.string, "✓ two  http://two.x.localhost\n"
+    end
+  end
+
   def test_every_line_is_shown_when_asked_for
     servers(["one", server("bindings", "[wrangler:info] GET / 200 OK (3ms)", free_port)], verbose: true) do |out|
       %w[bindings 200].each { |text| assert_includes out, text }

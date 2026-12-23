@@ -113,6 +113,19 @@ module Infra
       host && "https://#{host}"
     end
 
+    def local_domain = @data.fetch("local_domain")
+
+    # Where an app is reached on a developer's own machine, or nil if it has no host.
+    def local_host(app)
+      host = apps[app]&.fetch("host", nil)
+      host && "#{host}.#{local_domain}"
+    end
+
+    def local_url(app)
+      host = local_host(app)
+      host && "http://#{host}"
+    end
+
     def repo_dir(app, root) = File.join(root, apps.fetch(app).fetch("repo"))
   end
 end

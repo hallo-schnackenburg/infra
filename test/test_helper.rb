@@ -44,7 +44,7 @@ module Fixture
   end
 
   def editor_server(config)
-    text = +%(name = "schnackenburg-editor-worker"\n\n[vars]\nALLOWED_ORIGIN = "http://localhost:5174"\n)
+    text = +%(name = "schnackenburg-editor-worker"\n\n[vars]\nALLOWED_ORIGIN = "#{config.local_url('editor')}"\nAPP_URL = "#{config.local_url('editor')}"\nPHOTOS_ORIGINS = "#{config.local_url('photos')}"\n)
     config.env_names.each do |env|
       text << %(\n[env.#{env}]\nworkers_dev = false\n\n[env.#{env}.vars]\n)
       text << %(GITHUB_CLIENT_ID = "Iv23licDc1FQiWBGaARJ"\nDATA_REPO = "#{config.data_repo_slug(env)}"\nS3_BUCKET = "#{config.bucket(env)}"\nS3_ENDPOINT = "https://nbg1.your-objectstorage.com"\n)
@@ -55,7 +55,7 @@ module Fixture
   end
 
   def api_worker(config)
-    text = +%(name = "schnackenburg-api-worker"\n\n[vars]\nALLOWED_ORIGIN = "http://localhost:5174"\n)
+    text = +%(name = "schnackenburg-api-worker"\n\n[vars]\nALLOWED_ORIGIN = "#{config.local_url('editor')}"\nPHOTOS_ORIGINS = "#{config.local_url('photos')}"\nID_ISSUER = "#{config.local_url('id')}"\nSUGGEST_ORIGINS = "#{config.local_url('calendar')},#{config.local_url('news')}"\n)
     config.env_names.each do |env|
       text << %(\n[env.#{env}]\nworkers_dev = false\n\n[[env.#{env}.durable_objects.bindings]]\nname = "HUB"\nscript_name = "#{config.name('editor', :worker, env)}"\n\n[[env.#{env}.services]]\nbinding = "ID"\nservice = "#{config.name('id', :worker, env)}"\n\n[env.#{env}.vars]\n)
       text << %(GITHUB_CLIENT_ID = "Iv23licDc1FQiWBGaARJ"\nDATA_REPO = "#{config.data_repo_slug(env)}"\nS3_BUCKET = "#{config.bucket(env)}" # the bucket\nS3_ENDPOINT = "https://nbg1.your-objectstorage.com"\n)
@@ -67,7 +67,7 @@ module Fixture
   end
 
   def id_worker(config)
-    text = +%(name = "schnackenburg-id-worker"\n)
+    text = +%(name = "schnackenburg-id-worker"\n\n[vars]\nISSUER = "#{config.local_url('id')}"\nCOOKIE_DOMAIN = ".#{config.local_domain}"\nALLOWED_ORIGINS = "http://*.#{config.local_domain}"\nINVITE_RETURN = "#{config.local_url('photos')}/"\n)
     config.env_names.each do |env|
       text << %(\n[env.#{env}]\n\n[[env.#{env}.d1_databases]]\nbinding = "DB"\ndatabase_name = "#{config.name('id', :d1, env)}"\n\n)
       text << %([env.#{env}.vars]\nISSUER = "#{config.url('id', env)}"\nCOOKIE_DOMAIN = ".#{config.domain(env)}"\n)

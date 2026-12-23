@@ -941,6 +941,9 @@ module Infra
       end
     end
 
+    # The local editor and photos before they had names: for whoever still works with a branch from then (2026-12-23, goes when `dev` has the names).
+    LOCAL_PORTS = %w[http://localhost:5174 http://localhost:4001].freeze
+
     # The addresses that upload to the bucket: the editor and the photo sites of the environment. Dev shares its bucket with the local editor, so it
     # lists the addresses of the top-level [vars] too.
     def bucket_origins(toml, env_vars)
@@ -949,6 +952,7 @@ module Infra
       list = sections.flat_map do |section|
         [toml.value(section, "APP_URL"), *toml.value(section, "PHOTOS_ORIGINS").to_s.split(",")]
       end
+      list.concat(LOCAL_PORTS) if @env == "dev"
       list.map(&:to_s).map(&:strip).reject(&:empty?).map { |url| URI(url).then { |u| "#{u.scheme}://#{u.host}#{u.port == u.default_port ? '' : ":#{u.port}"}" } }.uniq
     end
 
@@ -1060,7 +1064,7 @@ module Infra
 
     def app_to_do(reason)
       slug = @config.github_app(@env)
-      base = @config.url("editor", @env) || "http://localhost:5174"
+      base = @config.url("editor", @env) || @config.local_url("editor")
       hook = @config.url("editor", @env) && @env != "dev" ? "#{base}/api/hook/github" : "a tunnel to the Worker of the editor (smee.io, port 8788), path /hook/github"
       detail = <<~TEXT.chomp
         #{reason}

@@ -33,6 +33,7 @@ USAGE = <<~TEXT
               Needs a signed-in `gh` with write access to the repository.
     local     runs all apps on this machine (Ctrl-C stops them) with data of your own: the repository database-local-<name>, a copy of
               database-dev, checked out in database/local. The first run makes it; `local setup` only does that. NAME is your user name if not given.
+              The apps are at http://<host>.schnackenburg.localhost (infra.yaml).
               Shows what matters; every line of the apps is in infra/.tmp/local.log, or shown with --verbose.
     deploy-app  makes the GitHub App the workflows deploy with (schnackenburg-deploy) through GitHub's manifest flow: opens a page, you press
               "Create GitHub App" once at GitHub; id and private key go to .secrets/ and `apply` sets them as Actions secrets of the repositories.
@@ -260,9 +261,15 @@ when "local"
   unless arguments[1] == "setup"
     log = File.join(Infra::ROOT, ".tmp", "local.log")
     FileUtils.mkdir_p(File.dirname(log))
-    servers = Infra::LocalServers.new(root, local.site_env, log: log, verbose: verbose)
+    servers = Infra::LocalServers.new(root, local.site_env, log: log, verbose: verbose, urls: local.urls)
     abort "running already, stop them first: #{servers.taken.map { |server, _, _, port| "#{server} (#{port})" }.join(', ')}" if servers.taken.any?
+    begin
+      proxy = Infra::LocalProxy.new(local.hosts).start
+    rescue Infra::LocalProxy::Error => e
+      abort e.message
+    end
     servers.run
+    proxy.stop
   end
 when "deploy-app"
   config = Infra::Config.load
