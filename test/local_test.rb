@@ -66,6 +66,74 @@ class LocalTest < Minitest::Test
     in_root("A=1\n") { |root| refute(set_up(root, there: true).any? { |c| c.include?("POST") || c.include?(" push ") }) }
   end
 
+  # Real git with a repository in a folder instead of GitHub; the editor's script is replaced by one that writes what it was given.
+  class GitRunner < Infra::Runner
+    attr_accessor :fails
+
+    def run(*command, **options)
+      return super unless command.first == "npm"
+      return Result.new(out: "", err: "no editor", ok: false) if fails
+
+      dir, commit, out = command.last(3)
+      FileUtils.mkdir_p(out)
+      File.write(File.join(out, "index.json"), "#{commit} #{File.read(File.join(dir, 'a.yaml'))}")
+      File.write(File.join(out, "entries.ndjson.gz"), "\x1F\x8B\xFF".b)
+      Result.new(out: "", err: "", ok: true)
+    end
+  end
+
+  def with_data
+    in_root("A=1\n") do |root|
+      remote = File.join(root, "hallo-schnackenburg", "database-local-sven.git")
+      data = File.join(root, "database", "local")
+      git = lambda do |*args, at: data|
+        out, status = Open3.capture2e("git", "-C", at, "-c", "user.name=T", "-c", "user.email=t@example.de", *args)
+        assert status.success?, out
+        out.strip
+      end
+      FileUtils.mkdir_p([remote, data])
+      git.call("init", "--quiet", "--bare", "--initial-branch=main", at: remote)
+      git.call("init", "--quiet", "--initial-branch=main")
+      git.call("config", "user.name", "T")
+      git.call("config", "user.email", "t@example.de")
+      git.call("remote", "add", "origin", remote)
+      save = lambda do |text|
+        File.write(File.join(data, "a.yaml"), text)
+        git.call("add", ".")
+        git.call("commit", "--quiet", "-m", "x")
+        git.call("push", "--quiet", "origin", "main")
+      end
+      runner = GitRunner.new
+      out = StringIO.new
+      start = -> { Infra::Local.new(Infra::Config.load, root, "sven", github: Struct.new(:there) { def repo_exists?(_) = there }.new(true), runner: runner, out: out).set_up }
+      yield start, save, ->(*args) { git.call(*args, at: remote) }, git, runner, out
+    end
+  end
+
+  def test_the_index_of_what_is_at_github_is_published_once_and_again_after_a_change
+    with_data do |start, save, remote, git, *|
+      save.call("one")
+      File.write(File.join(git.call("rev-parse", "--show-toplevel"), "a.yaml"), "not saved yet")
+      2.times { start.call }
+      assert_equal "#{remote.call('rev-parse', 'main')} one", remote.call("show", "artifacts:index.json")
+      assert_equal "entries.ndjson.gz\nindex.json", remote.call("ls-tree", "--name-only", "artifacts")
+      assert_equal "1", remote.call("rev-list", "--count", "artifacts")
+      assert_equal ["main", "M a.yaml"], [git.call("branch", "--show-current"), git.call("status", "--short")]
+      save.call("two")
+      start.call
+      assert_equal ["2", true], [remote.call("rev-list", "--count", "artifacts"), remote.call("show", "artifacts:index.json").end_with?(" two")]
+    end
+  end
+
+  def test_without_the_index_the_apps_start_all_the_same
+    with_data do |start, save, _, _, runner, out|
+      save.call("one")
+      runner.fails = true
+      start.call
+      assert_includes out.string, "no editor"
+    end
+  end
+
   def test_a_port_in_use_is_named
     server = TCPServer.new("127.0.0.1", 0)
     busy = ["busy", ".", ["true"], server.addr[1]]

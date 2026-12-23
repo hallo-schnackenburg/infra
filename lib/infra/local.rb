@@ -2,6 +2,7 @@
 
 require "fileutils"
 require "socket"
+require "tmpdir"
 
 module Infra
   # The environment of a developer on their own machine: the apps run locally, the data are a repository of their own (`database-local-<name>`, a copy
@@ -53,13 +54,14 @@ module Infra
     def set_up
       repository
       checkout
+      index
       SECRETS.each { |file| settings(File.join(@root, file)) }
     end
 
     private
 
-    # Its workflow is switched off before the data come: it would check them with the code of dev, not with the one that is worked on. Without the index
-    # it makes, the Workers read the entries themselves.
+    # Its workflow is switched off before the data come: it would check them with the code of dev, not with the one that is worked on. The index
+    # it would make is made by `index`.
     def repository
       return if @github.repo_exists?(slug)
 
@@ -94,6 +96,36 @@ module Infra
       say "data in #{data_dir}"
     end
 
+    # What the editor starts with: the index and the texts of all entries, on the branch `artifacts` (elsewhere the workflow of the data makes them). Without
+    # them the Worker reads every entry from GitHub (15 s for 500). Made of what is at GitHub, at every start, with the code that is worked on; what is
+    # saved after that the Worker adds by itself. Nothing of the checkout is touched. The apps run without it too: a failure is only said.
+    INDEX = %w[index.json entries.ndjson.gz].freeze
+
+    def index
+      git("fetch", "--quiet", "origin")
+      commit = git("rev-parse", "origin/main")
+      Dir.mktmpdir do |dir|
+        git("archive", "--output", File.join(dir, "data.tar"), commit)
+        run("tar", "-xf", File.join(dir, "data.tar"), "-C", dir)
+        run("npm", "run", "--silent", "build-index", "--workspace", "@editor/core", "--", dir, commit, File.join(dir, "made"), chdir: File.join(@root, "editor"))
+        publish(INDEX.map { |file| "100644 blob #{git('hash-object', '-w', File.join(dir, 'made', file))}\t#{file}\n" }.join, commit)
+      end
+    rescue Error => e
+      say "the editor will start slowly, its index could not be made: #{e.message}"
+    end
+
+    # A commit after the last one on the branch, unless it says the same.
+    def publish(files, commit)
+      tree = git("mktree", stdin: files)
+      last = git("for-each-ref", "--format=%(objectname) %(tree)", "refs/remotes/origin/artifacts").split
+      return if last.last == tree
+
+      made = git("commit-tree", tree, *(["-p", last.first] if last.any?), "-m", "Artifacts of #{commit}")
+      git("push", "--quiet", "origin", "#{made}:refs/heads/artifacts")
+    end
+
+    def git(*args, **options) = run("git", "-C", data_dir, *args, **options).strip
+
     # Changes only the two lines that are about the data; the values of the others are not looked at.
     def settings(path)
       raise Error, "#{path} is missing (see .secrets/example next to it)" unless File.exist?(path)
@@ -111,8 +143,8 @@ module Infra
 
     def gh(*args) = run("gh", *args)
 
-    def run(*command)
-      result = @runner.run(*command)
+    def run(*command, **options)
+      result = @runner.run(*command, **options)
       raise Error, "#{command.first(3).join(' ')}: #{(result.err + result.out).strip}" unless result.ok
 
       result.out
